@@ -143,8 +143,10 @@ public class CyberRainView extends View {
             return;
         }
 
+        // Only the view advances time. The backdrop copy below reads the same
+        // state without stepping it, so the rain inside the glass is the same
+        // frame as the rain behind it rather than a second, faster simulation.
         float delta = computeDeltaSeconds();
-
         canvas.drawRect(0f, 0f, width, height, backgroundPaint);
         drawScanlines(canvas, delta);
         drawColumns(canvas, delta);
@@ -152,6 +154,41 @@ public class CyberRainView extends View {
         if (running) {
             postInvalidateOnAnimation();
         }
+    }
+
+    /**
+     * Paints the current frame into an arbitrary canvas.
+     *
+     * This exists so the backdrop bitmap can contain the rain without going
+     * through {@code View.draw}. That route replays a display list and is
+     * unreliable for a view with an alpha layer drawn onto a software canvas:
+     * the copy ended up empty and the glass showed nothing behind it. Painting
+     * the current state directly is both simpler and guaranteed to match what
+     * is on screen.
+     *
+     * @param width  width to paint at, in the target own pixels
+     * @param height height to paint at
+     */
+    public void render(Canvas canvas, int viewWidth, int viewHeight) {
+        // The caller may already have scaled the canvas down, so the geometry
+        // is taken from the view itself rather than from the target bitmap.
+        // Only the current frame is painted: time is advanced by onDraw alone,
+        // otherwise the two copies would drift apart.
+        int w = getWidth() > 0 ? getWidth() : viewWidth;
+        int h = getHeight() > 0 ? getHeight() : viewHeight;
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        this.width = w;
+        this.height = h;
+        prepareIfNeeded();
+        if (headY == null) {
+            return;
+        }
+        canvas.drawRect(0f, 0f, w, h, backgroundPaint);
+        // Zero delta: draw where the streams are, do not move them.
+        drawScanlines(canvas, 0f);
+        drawColumns(canvas, 0f);
     }
 
     /** Seconds since the previous frame, clamped so a pause does not cause a jump. */

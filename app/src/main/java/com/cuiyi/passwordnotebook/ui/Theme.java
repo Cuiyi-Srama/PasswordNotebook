@@ -15,7 +15,6 @@ public final class Theme {
     }
 
     // ---- background ----
-
     /** Base canvas colour behind the rain. */
     public static int BG_DEEP = 0xFF04070C;
     /** The rain overlay tint, drawn each frame before the glyphs. */
@@ -106,6 +105,7 @@ public final class Theme {
      * is a deep blue grey and the accent is a muted steel blue.
      */
     public static void useStyle(int style) {
+        STYLE = style;
         if (style == STYLE_MINIMAL) {
             BG_DEEP = 0xFF0B0D11;
             SCANLINE = 0x0CFFFFFF;
@@ -165,11 +165,36 @@ public final class Theme {
     public static final int STYLE_GLASS = 2;
     public static final int STYLE_DEFAULT = STYLE_CYBER;
 
+    /**
+     * The style currently in force.
+     *
+     * Declared after the style constants so it can be initialised from one of
+     * them: static initialisers run in source order, and referencing a constant
+     * defined further down the file silently yields zero.
+     */
+    public static int STYLE = STYLE_DEFAULT;
+
     /** Nearly opaque: the minimal style wants legibility, not depth. */
     public static final int SURFACE_MINIMAL = 0xF20C1218;
 
     /** Glass: how far the blur reaches, and how much colour is mixed in. */
-    public static final int GLASS_BLUR_DP = 18;
+    /**
+     * Backdrop blur, in dp.
+     *
+     * Chosen alongside a wide refraction band: when most of the pane bends and
+     * there is little unrefracted glass to look through, a light blur leaves the
+     * distortion looking hard and synthetic.
+     */
+    /**
+     * Backdrop blur, in dp.
+     *
+     * Kept small on purpose. The rain glyphs are 56px tall and the backdrop is
+     * captured at half resolution, so the blur radius is effectively doubled
+     * before it reaches the bitmap being sampled. At 26dp it exceeded the
+     * glyph height outright and the rain was smeared into flat colour, which
+     * is why the panes looked empty even while the rain was running.
+     */
+    public static final int GLASS_BLUR_DP = 9;
     public static final int GLASS_THICKNESS_DP = 16;
     /**
      * Fill for small controls in the glass style.
@@ -184,6 +209,23 @@ public final class Theme {
     public static final float GLASS_TINT = 0.04f;
     public static int GLASS_TINT_COLOR = 0xFF7FFFD8;
 
+    // ---- liquid press (glass style buttons) ----
+    /**
+     * Frosted is the resting state of every pane; a button only becomes liquid
+     * while it is held. These numbers drive that transition.
+     */
+    /** How long the pane takes to turn liquid on press. */
+    public static final long LIQUID_IN_MS = 140L;
+    /** How long it takes to settle back to frosted after release. */
+    public static final long LIQUID_OUT_MS = 260L;
+    /** How long the ripple from one press / release lasts. */
+    public static final long LIQUID_WOBBLE_MS = 520L;
+    /** How far the ripple phase sweeps during that run (radians, about 2 turns). */
+    public static final float LIQUID_WOBBLE_SWEEP = 12.6f;
+    /** RGB split of the liquid lens; bigger, more colour fringe at the bend. */
+    public static final float LIQUID_ABERRATION = 0.05f;
+    /** Squash applied to the button while held; release springs back to 1. */
+    public static final float LIQUID_PRESS_SCALE = 0.94f;
     // ---- glassmorphism ----
 
     /**
@@ -216,9 +258,36 @@ public final class Theme {
     /** Index of the middle setting, used as the default. */
     public static final int GLASS_BLUR_DEFAULT = 1;
 
-    public static final int RADIUS_CARD = 16;
-    public static final int RADIUS_FIELD = 10;
+    /**
+     * Corner radius for cards and the buttons sitting on them.
+     *
+     * The cyber look wants hard edges: a fat radius reads as friendly and soft,
+     * which fights the terminal aesthetic. The other styles keep the rounder
+     * shape. This is a method rather than a constant because the value now
+     * depends on the active style, and every call site already reads it late
+     * enough that a plain field would go stale.
+     */
+    public static int cornerCard() {
+        return STYLE == STYLE_CYBER ? 4 : 25;
+    }
+    /** Corner radius for text fields; sharpened along with the cards. */
+    public static int cornerField() {
+        return STYLE == STYLE_CYBER ? 2 : 10;
+    }
+    /** Border width for panels and buttons, before the style is considered. */
     public static final int STROKE_WIDTH = 2;
+
+    /**
+     * Border width in force for the active style.
+     *
+     * The minimal look drops borders entirely. A hairline outline around every
+     * panel and button is the opposite of minimal: it adds an edge to look at
+     * without carrying any information, and it reads as decoration rather than
+     * structure.
+     */
+    public static int strokeWidth() {
+        return STYLE == STYLE_MINIMAL ? 0 : STROKE_WIDTH;
+    }
 
     // ---- tag chips ----
 

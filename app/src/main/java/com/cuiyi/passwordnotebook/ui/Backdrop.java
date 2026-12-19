@@ -34,6 +34,77 @@ public final class Backdrop {
     private static final float CAPTURE_SCALE = 0.5f;
 
     private static Bitmap blurred;
+    /**
+     * The last capture before blur, kept for the liquid state.
+     *
+     * Frosted panes sample the blurred still; a pressed button turns into a
+     * lens and samples this sharp one instead, because magnifying something
+     * that is already blurred shows no refraction at all.
+     */
+    private static Bitmap sharp;
+    /**
+     * Reusable full-size bitmaps, three of them.
+     *
+     * The backdrop is rebuilt about eight times a second. Allocating a fresh
+     * bitmap each time cost a few megabytes of churn per second and, worse,
+     * forced a collection right when the next frame was due. Three slots is
+     * the minimum that works: one being written, one being blurred into, and
+     * one still on screen.
+     */
+    private static final Bitmap[] POOL = new Bitmap[3];
+    private static int poolNext;
+    private static Bitmap poolSource;
+
+    /**
+     * Returns a bitmap of the given size, reusing one when it fits.
+     *
+     * A size change happens on rotation or split screen; the pool is dropped
+     * rather than resized, since a bitmap cannot be reallocated in place.
+     */
+    private static Bitmap obtain(int width, int height) {
+        if (poolSource == null
+                || poolSource.getWidth() != width
+                || poolSource.getHeight() != height
+                || poolSource.isRecycled()) {
+            for (int i = 0; i < POOL.length; i++) {
+                if (POOL[i] != null && !POOL[i].isRecycled()) {
+                    POOL[i].recycle();
+                }
+                POOL[i] = null;
+            }
+            poolNext = 0;
+            poolSource = null;
+            sharp = null;
+        }
+        for (int attempt = 0; attempt < POOL.length; attempt++) {
+            int index = (poolNext + attempt) % POOL.length;
+            Bitmap candidate = POOL[index];
+            if (candidate == null || candidate.isRecycled()
+                    || candidate.getWidth() != width
+                    || candidate.getHeight() != height) {
+                candidate = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                POOL[index] = candidate;
+            }
+            // A bitmap still handed out as a live backdrop is skipped, so the
+            // next frame cannot paint over what the panes (or the liquid
+            // shader) are sampling.
+            if (candidate != blurred && candidate != sharp) {
+                poolNext = (index + 1) % POOL.length;
+                if (poolSource == null) {
+                    poolSource = candidate;
+                }
+                return candidate;
+            }
+        }
+        // Every slot is the visible backdrop, which cannot happen with three
+        // slots and one visible frame, but the fallback keeps it safe.
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    }
+    /** Reused between refreshes so a tick allocates nothing. */
+    private static RenderNode blurNode;
+    private static int blurWidth;
+    private static int blurHeight;
+    private static float blurRadiusSet = -1f;
     private static int originX;
     private static int originY;
     private static float captureScale = 1f;
@@ -44,6 +115,15 @@ public final class Backdrop {
     /** The blurred backdrop, or null before the first {@link #capture}. */
     public static Bitmap blurred() {
         return blurred;
+    }
+
+    /**
+     * The sharp capture, for the liquid state. Null before the first capture.
+     *
+     * The shader samples this while a button is pressed; see {@link #sharp}.
+     */
+    public static Bitmap sharp() {
+        return sharp;
     }
 
     /** Where the captured region sits in window coordinates. */
@@ -71,13 +151,13 @@ public final class Backdrop {
      * @return false when the views have no size yet, which is normal on the
      *         first pass and simply means there is nothing to capture.
      */
-    public static boolean capture(View sizedView, AuroraBackdrop aurora, View scrim, int baseColor, float blurRadius) {
+    public static boolean capture(CyberRainView rain, AuroraBackdrop aurora, View scrim, int baseColor, float blurRadius) {
         // The rain view is the one layer with real geometry, so it is measured.
-        if (sizedView == null) {
+        if (rain == null) {
             return false;
         }
-        int fullWidth = sizedView.getWidth();
-        int fullHeight = sizedView.getHeight();
+        int fullWidth = rain.getWidth();
+        int fullHeight = rain.getHeight();
         if (fullWidth <= 0 || fullHeight <= 0) {
             return false;
         }
@@ -86,7 +166,7 @@ public final class Backdrop {
 
         Bitmap raw;
         try {
-            raw = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            raw = obtain(width, height);
         } catch (OutOfMemoryError oom) {
             // Half a screen of ARGB is still a few megabytes. Giving up on
             // glass is the right answer when memory is this tight.
@@ -96,34 +176,36 @@ public final class Backdrop {
         Canvas canvas = new Canvas(raw);
         canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
         int[] location = new int[2];
-        sizedView.getLocationInWindow(location);
+        rain.getLocationInWindow(location);
         originX = location[0];
         originY = location[1];
         captureScale = CAPTURE_SCALE;
 
         canvas.drawColor(baseColor);
-        // View.draw ignores visibility, so a hidden layer would otherwise leak
-        // into the glass. The aurora is a renderer, not a view, and is skipped
-        // by the caller when the style does not want it.
-        if (sizedView != null && sizedView.getVisibility() == View.VISIBLE) {
-            sizedView.draw(canvas);
-        }
+        // Order matters. The aurora paints its own opaque base colour, so
+        // drawing it after the rain would erase the rain completely.
         if (aurora != null) {
             aurora.draw(canvas, fullWidth, fullHeight);
         }
+        // Painted by the view itself rather than through View.draw. That route
+        // replays a display list, and for this view, which sits in an alpha
+        // layer, the replay onto a software canvas produced nothing at all.
+        // The rain goes on top of the aurora because it is the fine detail the
+        // panes refract.
+        rain.render(canvas, fullWidth, fullHeight);
         if (scrim != null && scrim.getVisibility() == View.VISIBLE) {
             scrim.draw(canvas);
         }
 
+        // Kept for the liquid state before it is blurred; see sharp().
+        sharp = raw;
         Bitmap result = blur(raw, blurRadius * CAPTURE_SCALE);
-        if (result != raw) {
-            raw.recycle();
-        }
-        Bitmap previous = blurred;
+        // Nothing is recycled here. The shader samples whatever blurred points
+        // at until it is told otherwise, so freeing the previous bitmap could
+        // pull the texture out from under a frame that is still on screen.
+        // The pool of three keeps the cost of not freeing anything at zero
+        // allocations per refresh.
         blurred = result;
-        if (previous != null && previous != result) {
-            previous.recycle();
-        }
         return true;
     }
 
@@ -138,20 +220,38 @@ public final class Backdrop {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radius <= 0f) {
             return source;
         }
+        int width = source.getWidth();
+        int height = source.getHeight();
         try {
-            RenderNode node = new RenderNode("glass-backdrop");
-            node.setPosition(0, 0, source.getWidth(), source.getHeight());
-            node.setRenderEffect(RenderEffect.createBlurEffect(
-                    radius, radius, Shader.TileMode.CLAMP));
+            // The node, the render effect and the destination bitmap are kept
+            // between refreshes. Building them anew on every tick meant three
+            // allocations plus a render-node setup per refresh, which is what
+            // made the whole screen stutter each time the backdrop moved.
+            if (blurNode == null || blurWidth != width || blurHeight != height) {
+                blurNode = new RenderNode("glass-backdrop");
+                blurNode.setPosition(0, 0, width, height);
+                blurWidth = width;
+                blurHeight = height;
+                blurNode.setRenderEffect(RenderEffect.createBlurEffect(
+                        radius, radius, Shader.TileMode.CLAMP));
+                blurRadiusSet = radius;
+            } else if (blurRadiusSet != radius) {
+                // Cheap to change; recreating the effect is not needed.
+                blurNode.setRenderEffect(RenderEffect.createBlurEffect(
+                        radius, radius, Shader.TileMode.CLAMP));
+                blurRadiusSet = radius;
+            }
 
-            RecordingCanvas recording = node.beginRecording(source.getWidth(), source.getHeight());
+            RecordingCanvas recording = blurNode.beginRecording(width, height);
+            // Cleared first: ending a recording on a node that still holds the
+            // previous frame would paint both.
+            recording.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
             recording.drawBitmap(source, 0f, 0f, null);
-            node.endRecording();
+            blurNode.endRecording();
 
-            Bitmap out = Bitmap.createBitmap(
-                    source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+            Bitmap out = obtain(width, height);
             Canvas canvas = new Canvas(out);
-            canvas.drawRenderNode(node);
+            canvas.drawRenderNode(blurNode);
             return out;
         } catch (Throwable t) {
             return source;
@@ -160,10 +260,12 @@ public final class Backdrop {
 
     /** Frees the shared still. Called when the style no longer needs it. */
     public static void release() {
-        Bitmap previous = blurred;
+        // The bitmap is not freed here. The shader samples whatever it was
+        // last handed, and this is called while the activity is still
+        // rendering, so freeing it would leave a live texture pointing at
+        // released memory. Dropping the reference is enough: the pool owns the
+        // storage and will reuse it.
         blurred = null;
-        if (previous != null) {
-            previous.recycle();
-        }
+        sharp = null;
     }
 }

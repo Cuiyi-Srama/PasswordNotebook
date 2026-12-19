@@ -17,10 +17,13 @@ import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.Gravity;
 import android.net.Uri;
+import android.view.MotionEvent;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -142,6 +145,8 @@ public class MainActivity extends Activity {
     private View scrimLayer;
     /** Blank layer shown over everything while the app is backgrounded. */
     private View privacyShield;
+    /** Live readout of the backdrop layers, shown under the style picker. */
+    private TextView styleProbe;
     private long backgroundedAt;
     /** Pending lock for the end of the grace window, or null. */
     private Runnable graceExpiry;
@@ -227,6 +232,16 @@ public class MainActivity extends Activity {
     /** Which of the three looks is active. */
     private int style = Theme.STYLE_DEFAULT;
     /** Drives the periodic backdrop capture used by the glass style. */
+    /** Ticks the style readout once a second, in every style. */
+    private final android.os.Handler probeHandler = new android.os.Handler();
+    private final Runnable probeTick = new Runnable() {
+        @Override
+        public void run() {
+            updateStyleProbe();
+            probeHandler.postDelayed(this, 1000L);
+        }
+    };
+
     private final android.os.Handler backdropHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean capturingBackdrop;
@@ -304,6 +319,7 @@ public class MainActivity extends Activity {
         }
         // No point recapturing the backdrop while the app is not visible.
         stopBackdropCapture();
+        probeHandler.removeCallbacks(probeTick);
         if (!isChangingConfigurations()) {
             backgroundedAt = System.currentTimeMillis();
             showPrivacyShield();
@@ -2166,7 +2182,13 @@ public class MainActivity extends Activity {
         shape.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
         shape.setCornerRadius(dp(Theme.RADIUS_CHIP));
         shape.setColor(active ? Theme.TAG_FILL_ACTIVE : Theme.TAG_FILL);
-        shape.setStroke(dp(1), active ? Theme.TEXT_ACCENT : Theme.TAG_STROKE);
+        // The chip is told apart by its fill alone. An outline on top of a
+        // filled pill is redundant, and the minimal style drops outlines
+        // everywhere else too.
+        int chipStroke = Theme.strokeWidth();
+        if (chipStroke > 0) {
+            shape.setStroke(dp(chipStroke), active ? Theme.TEXT_ACCENT : Theme.TAG_STROKE);
+        }
         return shape;
     }
 
@@ -2426,6 +2448,8 @@ public class MainActivity extends Activity {
 
         root.addView(section("外观"));
         addSpaced(root, buildStyleRow());
+        styleProbe = hint("");
+        root.addView(styleProbe);
 
         root.addView(section("数据"));
         root.addView(fullButton("导入数据", Theme.TEXT_ACCENT, new View.OnClickListener() {
@@ -3152,9 +3176,59 @@ public class MainActivity extends Activity {
         // A minimum height keeps short and long labels the same size, so a row
         // of buttons lines up instead of looking like stray boxes.
         view.setMinHeight(dp(44));
+        if (style == Theme.STYLE_GLASS) {
+            // Glass style: the button is a frosted pane at rest and turns
+            // liquid while held. The driver reads the background at touch
+            // time because some buttons (presetChip) swap their background
+            // right after this factory returns.
+            view.setOnTouchListener(LIQUID_TOUCH);
+        }
         return view;
     }
-
+    /**
+     * Press driver for glass-style buttons.
+     *
+     * <p>Down: the pane melts into a liquid lens and the button squashes.
+     * Up or cancel: the same fade plays backwards, and the squash springs
+     * back with an overshoot. Returning false leaves the normal click
+     * handling untouched.
+     */
+    private static final View.OnTouchListener LIQUID_TOUCH = new View.OnTouchListener() {
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            android.graphics.drawable.Drawable background = v.getBackground();
+            if (!(background instanceof GlassDrawable)) {
+                return false;
+            }
+            GlassDrawable glass = (GlassDrawable) background;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    glass.press(event.getX(), event.getY());
+                    v.animate().cancel();
+                    v.animate()
+                            .scaleX(Theme.LIQUID_PRESS_SCALE)
+                            .scaleY(Theme.LIQUID_PRESS_SCALE)
+                            .setDuration(Theme.LIQUID_IN_MS)
+                            .setInterpolator(new DecelerateInterpolator())
+                            .start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    glass.release();
+                    v.animate().cancel();
+                    v.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(Theme.LIQUID_OUT_MS)
+                            .setInterpolator(new OvershootInterpolator(1.6f))
+                            .start();
+                    break;
+                default:
+                    break;
+            }
+            return false;
+        }
+    };
     /** Same button, but sized to share a row equally. */
     private TextView weightedButton(String text, int color, View.OnClickListener listener) {
         TextView view = button(text, color);
@@ -3233,7 +3307,7 @@ public class MainActivity extends Activity {
     private LinearLayout cardColumn(int orientation) {
         boolean horizontal = orientation == LinearLayout.HORIZONTAL;
         if (style == Theme.STYLE_GLASS) {
-            GlassCard glass = new GlassCard(this, Theme.RADIUS_CARD,
+            GlassCard glass = new GlassCard(this, Theme.cornerCard(),
                     Theme.GLASS_THICKNESS_DP, Theme.GLASS_TINT_COLOR, Theme.GLASS_TINT);
             glass.setOrientation(orientation);
             if (horizontal) {
@@ -3254,10 +3328,10 @@ public class MainActivity extends Activity {
     private GradientDrawable styleCardBackground() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
-        drawable.setCornerRadius(dp(Theme.RADIUS_CARD));
+        drawable.setCornerRadius(dp(Theme.cornerCard()));
         drawable.setColor(style == Theme.STYLE_MINIMAL
                 ? Theme.SURFACE_MINIMAL : Theme.SURFACE);
-        drawable.setStroke(dp(Theme.STROKE_WIDTH), Theme.SURFACE_STROKE);
+        drawable.setStroke(dp(Theme.strokeWidth()), Theme.SURFACE_STROKE);
         return drawable;
     }
 
@@ -3272,9 +3346,20 @@ public class MainActivity extends Activity {
         // Exactly one backdrop per style, never two: the capture would
         // otherwise stack them and the glass would show the wrong colours.
         if (rain != null) {
-            rain.setVisibility(style == Theme.STYLE_CYBER ? View.VISIBLE : View.GONE);
+            // The rain stays up in the glass style too. It is the one thing on
+        // screen with fine, bright detail, and fine bright detail is what makes
+        // refraction visible at all: a lens over a smooth colour field shows
+        // almost nothing. It sits behind the panes, dimmed so it reads as
+        // texture rather than competing with the aurora.
+        boolean showRain = style == Theme.STYLE_CYBER || style == Theme.STYLE_GLASS;
+        rain.setVisibility(showRain ? View.VISIBLE : View.GONE);
+        // Kept dimmer than the cyber style so it reads as something behind the
+        // glass rather than as the subject, but 0.55 was low enough that it
+        // could not be made out at all through the blur and the tint.
+        rain.setAlpha(style == Theme.STYLE_GLASS ? 0.85f : 1f);
         }
 
+        updateStyleProbe();
         GlassPainter.resetShader();
         if (style == Theme.STYLE_GLASS) {
             startBackdropCapture();
@@ -3282,6 +3367,10 @@ public class MainActivity extends Activity {
             stopBackdropCapture();
             Backdrop.release();
         }
+        // The probe has to keep ticking in the other styles too, which is
+        // where the missing rain is being reported.
+        probeHandler.removeCallbacks(probeTick);
+        probeHandler.post(probeTick);
     }
 
     private void startBackdropCapture() {
@@ -3314,6 +3403,37 @@ public class MainActivity extends Activity {
             backdropHandler.postDelayed(this, CAPTURE_INTERVAL_MS);
         }
     };
+
+    /**
+     * Writes the running state of the backdrop layers into the settings page.
+     *
+     * Eight rounds of glass work went wrong partly because the only way to see
+     * what was happening was a screenshot, which cannot show why a layer is
+     * empty. This prints the numbers instead.
+     */
+    private void updateStyleProbe() {
+        if (styleProbe == null) {
+            return;
+        }
+        String rainState = rain == null
+                ? "null"
+                : (rain.getVisibility() == View.VISIBLE ? "VIS" : "GONE")
+                        + " " + rain.getWidth() + "x" + rain.getHeight();
+        android.graphics.Bitmap backdrop = Backdrop.blurred();
+        String backdropState = backdrop == null
+                ? "none"
+                : backdrop.getWidth() + "x" + backdrop.getHeight();
+        styleProbe.setText("style=" + style
+                + "  rain=" + rainState
+                + "  alpha=" + (rain == null ? "-" : String.valueOf(rain.getAlpha()))
+                + "  backdrop=" + backdropState
+                + "  capturing=" + capturingBackdrop
+                + "  panes=" + GlassCard.liveCount()
+                + "  repaints=" + GlassCard.repaintCount()
+                + "  glassOK=" + GlassPainter.paintedCount()
+                + "  glassMiss=" + GlassPainter.missedCount()
+                + "  sdk=" + Build.VERSION.SDK_INT);
+    }
 
     private void refreshBackdrop() {
         // The rain is the only backdrop that is also a view, so it is the one
@@ -3400,8 +3520,8 @@ public class MainActivity extends Activity {
     private GradientDrawable glassCard() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(Theme.SURFACE);
-        drawable.setCornerRadius(dp(Theme.RADIUS_CARD));
-        drawable.setStroke(dp(Theme.STROKE_WIDTH), Theme.SURFACE_STROKE);
+        drawable.setCornerRadius(dp(Theme.cornerCard()));
+        drawable.setStroke(dp(Theme.strokeWidth()), Theme.SURFACE_STROKE);
         return drawable;
     }
 
@@ -3414,25 +3534,24 @@ public class MainActivity extends Activity {
     private android.graphics.drawable.Drawable buttonBackground() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
-        drawable.setCornerRadius(dp(Theme.RADIUS_CARD));
+        drawable.setCornerRadius(dp(Theme.cornerCard()));
         if (style == Theme.STYLE_GLASS) {
-            // On a glass card a button reads as part of the same material with
-            // a flat translucent fill. Giving it its own pane made it pale and
-            // added a second layer of noise on top of the card.
-            drawable.setColor(Theme.SURFACE_ON_GLASS);
-            drawable.setStroke(0, 0);
-            return drawable;
+            // Frosted while at rest, liquid while held; the press driver
+            // (LIQUID_TOUCH) is what flips the drawable between the two.
+            return new GlassDrawable(getResources().getDisplayMetrics().density,
+                    Theme.cornerCard(), Theme.GLASS_THICKNESS_DP,
+                    Theme.GLASS_TINT_COLOR, Theme.GLASS_TINT);
         }
         drawable.setColor(style == Theme.STYLE_MINIMAL
                 ? Theme.BUTTON_BG_MINIMAL : Theme.BUTTON_BG);
-        drawable.setStroke(dp(Theme.STROKE_WIDTH), Theme.SURFACE_STROKE);
+        drawable.setStroke(dp(Theme.strokeWidth()), Theme.SURFACE_STROKE);
         return drawable;
     }
 
     private GradientDrawable glassField() {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(Theme.FIELD);
-        drawable.setCornerRadius(dp(Theme.RADIUS_FIELD));
+        drawable.setCornerRadius(dp(Theme.cornerField()));
         return drawable;
     }
 

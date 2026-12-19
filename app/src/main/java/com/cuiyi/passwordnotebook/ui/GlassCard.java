@@ -60,8 +60,22 @@ public class GlassCard extends LinearLayout {
         LIVE.remove(this);
     }
 
+    /** Number of repaints requested so far, for the settings readout. */
+    private static int repaintCount;
+
+    /** Panes currently attached. Exposed for the settings readout. */
+    public static int liveCount() {
+        return LIVE.size();
+    }
+
+    /** How many times the panes have been asked to repaint. */
+    public static int repaintCount() {
+        return repaintCount;
+    }
+
     /** Repaints every pane. Called each time a new backdrop is captured. */
     public static void invalidateAll() {
+        repaintCount++;
         for (int i = 0; i < LIVE.size(); i++) {
             LIVE.get(i).invalidate();
         }

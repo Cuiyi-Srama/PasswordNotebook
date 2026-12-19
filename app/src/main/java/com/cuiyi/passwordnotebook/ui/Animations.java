@@ -30,6 +30,13 @@ public final class Animations {
         if (view == null) {
             return;
         }
+        // Glass-style buttons drive their own press animation: squash on
+        // ACTION_DOWN and a spring back on release, from the touch listener.
+        // Running this click-time squash on top would restart a second
+        // animation right after the spring has settled.
+        if (view.getBackground() instanceof GlassDrawable) {
+            return;
+        }
         view.animate().cancel();
         view.setScaleX(1f);
         view.setScaleY(1f);
