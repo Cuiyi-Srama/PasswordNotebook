@@ -2,7 +2,6 @@ package com.cuiyi.passwordnotebook.ui;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
-import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -19,139 +18,117 @@ import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LinearInterpolator;
 
 /**
- * Glass as a button background: frosted at rest, liquid while pressed.
+ * Background for buttons in the glass style.
  *
- * <p>At rest this paints the same frosted pane the cards use — a blurred
- * sample of the backdrop, tinted, with no bending. While the button is held the
- * pane turns into a liquid lens: the shader samples the sharp backdrop with an
- * inward pull (the lens) and RGB split, the bend starts from the touch point and
- * spreads outwards, and a damped ripple rides on top of it. Everything hangs on
- * one float, so release is the same transition played backwards rather than a
- * second implementation.
+ * <p>Liquid lenses are the clear grade: the backdrop is seen through a bezel
+ * that bends at the rim while the middle stays clear. A press adds a ripple
+ * spreading from the touch point and a little extra refraction, both decaying
+ * on their own so nothing keeps ticking when the finger is lifted.
  *
- * <p>Liquid uniforms differ per pane and the painter shared shader can only
- * carry one set of values per frame, so a pane that turns liquid owns its own
- * shader instance. One is created the first time it is needed and rebound when
- * the backdrop bitmap is replaced; panes that never turn liquid never create
- * one.
+ * <p>Frosted controls are the regular grade, the same material as the cards.
+ * They only squash on press.
  */
 public class GlassDrawable extends Drawable {
 
-    /** Liquid amount: 0 frosted, 1 fully liquid. Animated by press / release. */
-    private float liquid;
+    private final float density;
+    private final float radiusDp;
+    private final boolean liquidGlass;
+
     /** Ripple amplitude, decays to zero; the phase keeps sweeping meanwhile. */
     private float wobble;
-    /** Ripple phase in radians. */
     private float phase;
+    /** 0..1, rises while held. */
+    private float pressBoost;
     private float pressX = -1f;
     private float pressY = -1f;
 
-    private final float radiusDp;
-    private final float thicknessDp;
-    private final int tintColor;
-    private final float tintAmount;
-    private final float density;
-    private final Rect bounds = new Rect();
+    private ValueAnimator rippleAnim;
+    private ValueAnimator pressAnim;
 
-    private ValueAnimator liquidAnim;
-    private ValueAnimator wobbleAnim;
-
-    /** Shader owned by this pane while liquid, and the bitmap it samples. */
     private RuntimeShader ownShader;
     private Bitmap ownShaderSource;
     private boolean ownShaderUnusable;
 
-    public GlassDrawable(float density, float radiusDp, float thicknessDp,
-                         int tintColor, float tintAmount) {
+    private static final Paint FALLBACK_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final RectF FALLBACK_RECT = new RectF();
+
+    private final Rect bounds = new Rect();
+
+    public GlassDrawable(float density, float radiusDp, boolean liquidGlass) {
         this.density = density;
         this.radiusDp = radiusDp;
-        this.thicknessDp = thicknessDp;
-        this.tintColor = tintColor;
-        this.tintAmount = tintAmount;
+        this.liquidGlass = liquidGlass;
     }
 
-    /**
-     * Kept as a no-op.
-     *
-     * Buttons used to repaint on every backdrop tick, which meant rebuilding a
-     * display list for every button several times a second. Now a button paints
-     * itself only while its own press animation runs, which is the whole point
-     * of the liquid design: at rest it is a still pane.
-     */
+    /** Kept for callers that broadcast backdrop updates; lenses repaint lazily. */
     public static void invalidateAll() {
     }
 
     /** Called from the touch listener the moment a finger lands. */
     public void press(float x, float y) {
+        if (!liquidGlass) {
+            return;
+        }
         pressX = x;
         pressY = y;
-        animateLiquidTo(1f, Theme.LIQUID_IN_MS, new DecelerateInterpolator());
+        animatePress(1f, Theme.LIQUID_IN_MS);
         startRipple(1f);
     }
 
     /** Called when the finger lifts or the gesture is cancelled. */
     public void release() {
-        animateLiquidTo(0f, Theme.LIQUID_OUT_MS, new DecelerateInterpolator());
+        if (!liquidGlass) {
+            return;
+        }
+        animatePress(0f, Theme.LIQUID_OUT_MS);
         startRipple(0.55f);
     }
 
-    /** True while the pane is drawn as liquid rather than frosted. */
     public boolean isLiquid() {
-        return liquid > 0.02f;
+        return liquidGlass;
     }
 
-    private void animateLiquidTo(final float target, long duration, TimeInterpolator interpolator) {
-        if (liquidAnim != null) {
-            liquidAnim.cancel();
-            liquidAnim = null;
+    private void animatePress(final float target, long duration) {
+        if (pressAnim != null) {
+            pressAnim.cancel();
+            pressAnim = null;
         }
-        final float from = liquid;
+        final float from = pressBoost;
         if (Math.abs(from - target) < 0.001f) {
-            liquid = target;
+            pressBoost = target;
             invalidateSelf();
             return;
         }
         ValueAnimator animator = ValueAnimator.ofFloat(from, target);
         animator.setDuration(duration);
-        animator.setInterpolator(interpolator);
+        animator.setInterpolator(new DecelerateInterpolator());
         animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
             public void onAnimationUpdate(ValueAnimator animation) {
-                float value = (Float) animation.getAnimatedValue();
-                if (value < 0f) {
-                    value = 0f;
-                }
-                if (value > 1f) {
-                    value = 1f;
-                }
-                liquid = value;
+                pressBoost = (Float) animation.getAnimatedValue();
                 invalidateSelf();
             }
         });
         animator.addListener(new AnimatorListenerAdapter() {
             @Override
             public void onAnimationEnd(Animator animation) {
-                if (target <= 0f) {
-                    liquid = 0f;
-                    invalidateSelf();
-                }
+                pressBoost = target;
+                invalidateSelf();
             }
         });
-        liquidAnim = animator;
+        pressAnim = animator;
         animator.start();
     }
 
     /**
-     * Ripples running out from the press point.
-     *
-     * One short run per press / release. Deliberately not a repeating animator:
-     * when it ends the pane stops being invalidated and the liquid lens sits
-     * still, costing nothing until the next touch.
+     * Ripples running out from the press point: one short run per press /
+     * release, not a repeating animator, so the pane stops invalidating when
+     * it ends.
      */
     private void startRipple(final float amplitude) {
-        if (wobbleAnim != null) {
-            wobbleAnim.cancel();
-            wobbleAnim = null;
+        if (rippleAnim != null) {
+            rippleAnim.cancel();
+            rippleAnim = null;
         }
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(Theme.LIQUID_WOBBLE_MS);
@@ -183,7 +160,7 @@ public class GlassDrawable extends Drawable {
                 invalidateSelf();
             }
         });
-        wobbleAnim = animator;
+        rippleAnim = animator;
         animator.start();
     }
 
@@ -194,29 +171,25 @@ public class GlassDrawable extends Drawable {
             return;
         }
         View host = getCallback() instanceof View ? (View) getCallback() : null;
-        boolean painted;
-        if (liquid > 0.02f) {
+        float radius = dp(radiusDp);
+        float stroke = Math.max(1f, dp(Theme.GLASS_RIM_DP));
+        boolean painted = false;
+        if (liquidGlass) {
             Bitmap sharp = Backdrop.sharp();
-            if (sharp == null) {
-                sharp = Backdrop.blurred();
-            }
-            RuntimeShader shader = ownShaderFor(sharp);
+            RuntimeShader shader = sharp == null ? null : ownShaderFor(sharp);
             if (shader != null) {
-                painted = GlassPainter.paintLiquid(canvas, bounds, host,
-                        dp(radiusDp), tintColor, tintAmount,
-                        shader, sharp, liquid, wobble, phase, pressX, pressY);
-            } else {
-                painted = GlassPainter.paint(canvas, bounds, host,
-                        dp(radiusDp), thicknessDp, tintColor, tintAmount);
+                painted = GlassPainter.paintLiquid(canvas, bounds, host, radius, stroke,
+                        dp(Theme.GLASS_BEZEL_DP), shader, sharp,
+                        wobble, phase, pressX, pressY, pressBoost);
             }
-        } else {
-            painted = GlassPainter.paint(canvas, bounds, host,
-                    dp(radiusDp), thicknessDp, tintColor, tintAmount);
         }
         if (!painted) {
-            Paint fallback = new Paint(Paint.ANTI_ALIAS_FLAG);
-            fallback.setColor(Theme.SURFACE_ON_GLASS);
-            canvas.drawRoundRect(new RectF(bounds), dp(radiusDp), dp(radiusDp), fallback);
+            painted = GlassPainter.paint(canvas, bounds, host, radius, stroke);
+        }
+        if (!painted) {
+            FALLBACK_PAINT.setColor(Theme.SURFACE_ON_GLASS);
+            FALLBACK_RECT.set(bounds);
+            canvas.drawRoundRect(FALLBACK_RECT, radius, radius, FALLBACK_PAINT);
         }
     }
 
@@ -239,7 +212,7 @@ public class GlassDrawable extends Drawable {
 
     @Override
     public void setAlpha(int alpha) {
-        // The backdrop supplies its own opacity; nothing to scale here.
+        // The backdrop supplies its own opacity.
     }
 
     @Override

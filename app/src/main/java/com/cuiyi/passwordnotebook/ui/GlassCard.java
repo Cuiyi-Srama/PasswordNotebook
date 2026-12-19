@@ -11,38 +11,28 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A container that draws the blurred backdrop behind itself, the way a real
- * pane of glass would.
- *
- * <p>The painting itself lives in {@link GlassPainter}; this class only knows
- * how to place a pane and how to make sure it gets repainted when the backdrop
- * moves on.
+ * A frosted glass container: the regular grade of the material, used for
+ * everything that holds content.
  */
 public class GlassCard extends LinearLayout {
 
     /**
-     * Every pane currently attached, so the backdrop timer can repaint them.
-     *
-     * <p>Invalidating a parent is not enough: a view whose display list has not
-     * changed keeps its cached drawing, and onDraw is never called again. The
-     * rain would then sit frozen inside the glass, which is exactly the bug
-     * this list exists to fix.
+     * Every attached pane, so the backdrop timer can repaint them. Invalidating
+     * the parent is not enough: a view whose display list is unchanged keeps
+     * its cached drawing and onDraw never runs again.
      */
     private static final List<GlassCard> LIVE = new ArrayList<>();
+    private static int repaintCount;
+
+    private static final Paint FALLBACK_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final RectF FALLBACK_RECT = new RectF();
 
     private final float radiusDp;
-    private final float thicknessDp;
-    private final int tintColor;
-    private final float tintAmount;
     private final Rect bounds = new Rect();
 
-    public GlassCard(Context context, float radiusDp, float thicknessDp,
-                     int tintColor, float tintAmount) {
+    public GlassCard(Context context, float radiusDp) {
         super(context);
         this.radiusDp = radiusDp;
-        this.thicknessDp = thicknessDp;
-        this.tintColor = tintColor;
-        this.tintAmount = tintAmount;
         setWillNotDraw(false);
     }
 
@@ -60,15 +50,11 @@ public class GlassCard extends LinearLayout {
         LIVE.remove(this);
     }
 
-    /** Number of repaints requested so far, for the settings readout. */
-    private static int repaintCount;
-
-    /** Panes currently attached. Exposed for the settings readout. */
+    /** Panes currently attached, for the settings probe. */
     public static int liveCount() {
         return LIVE.size();
     }
 
-    /** How many times the panes have been asked to repaint. */
     public static int repaintCount() {
         return repaintCount;
     }
@@ -85,14 +71,12 @@ public class GlassCard extends LinearLayout {
     @Override
     protected void onDraw(Canvas canvas) {
         bounds.set(0, 0, getWidth(), getHeight());
-        boolean painted = GlassPainter.paint(canvas, bounds, this,
-                dp(radiusDp), dp(thicknessDp), tintColor, tintAmount);
+        float r = dp(radiusDp);
+        boolean painted = GlassPainter.paint(canvas, bounds, this, r, Math.max(1f, dp(1)));
         if (!painted) {
-            // No backdrop yet, or the first layout pass. A flat fill keeps the
-            // card readable rather than leaving a hole.
-            Paint fallback = new Paint(Paint.ANTI_ALIAS_FLAG);
-            fallback.setColor(Theme.SURFACE);
-            canvas.drawRoundRect(new RectF(bounds), dp(radiusDp), dp(radiusDp), fallback);
+            FALLBACK_PAINT.setColor(Theme.SURFACE);
+            FALLBACK_RECT.set(bounds);
+            canvas.drawRoundRect(FALLBACK_RECT, r, r, FALLBACK_PAINT);
         }
         super.onDraw(canvas);
     }

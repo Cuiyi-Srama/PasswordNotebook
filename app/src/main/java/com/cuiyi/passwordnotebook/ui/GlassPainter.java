@@ -5,9 +5,9 @@ import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RuntimeShader;
@@ -16,185 +16,133 @@ import android.os.Build;
 import android.view.View;
 
 /**
- * Draws one glass pane, frosted or liquid.
+ * Draws one glass pane.
  *
- * <p>Frosted is the resting state: a blurred sample of the backdrop, tinted, with
- * no bending at all. Liquid is what a button turns into while it is held: the
- * sample is pulled inwards near the edge (the lens), split into RGB channels for
- * colour fringing, and a damped ripple rides on top of the bend while the
- * liquid spreads out from the touch point.
+ * <p>Two grades share this file because they must look like the same material:
  *
- * <p>Separated from its hosts because the same look has to appear on two things
- * that have nothing in common: containers, which are view groups and paint in
- * onDraw, and buttons, which are text views and can only supply a background
- * drawable. Keeping the shader and the fallback logic in one place means a fix
- * or a tweak lands on both.
+ * <ul>
+ *   <li><b>Frosted</b> (cards) — the low-resolution backdrop snapshot, graded
+ *       with exposure, saturation and a flat tint, then a light rim stroke.
+ *       Cost: one texture fetch per pixel through a colour matrix.</li>
+ *   <li><b>Clear lens</b> (action buttons) — the sharp snapshot seen through a
+ *       bezel. Inside the bezel the sample is pulled outward along the rounded
+ *       edge's normal, strongest right at the rim and vanishing at the bezel's
+ *       inner boundary, so the centre of the pane is untouched backdrop. The
+ *       three channels are pulled by slightly different amounts (fringe), a
+ *       sheen crescent is added on the side facing the light, and the far side
+ *       is shaded. While pressed a ripple modulates the pull around the touch
+ *       point.</li>
+ * </ul>
  */
 public final class GlassPainter {
 
     /**
-     * Liquid lens shader.
-     *
-     * <p>The magnification is ported from the reference implementation of this
-     * effect: the sample coordinate is scaled towards the centre by an amount
-     * that grows near the edge, so the middle of the pane shows the backdrop
-     * unchanged while the border shows it enlarged. That inward pull is what
-     * reads as refraction; a plain sideways shift only looks like the image has
-     * been torn.
-     *
-     * <p>{@code uLiquid} gates all of it. At zero the shader takes a one-sample
-     * fast path: same tint, no bend, no colour split. That is the frosted state
-     * every pane sits in most of the time, and it costs a third of the texture
-     * fetch of the liquid path.
-     *
-     * <p>{@code uWobble} and {@code uPhase} add the elastic part: a ripple whose
-     * amplitude decays to zero while its phase keeps sweeping, radially around
-     * the touch point {@code uPress}. Because the ripple modulates the liquid
-     * amount rather than adding a separate overlay, the refraction itself
-     * wobbles, which is what makes it read as liquid instead of just darker
-     * glass.
+     * AGSL. Coordinates: {@code coord} is in the pane's own pixels,
+     * {@code uOffset} is the pane's top-left in backdrop pixels and
+     * {@code uScale} converts between the two.
      */
     private static final String AGSL =
             "uniform shader uBackdrop;\n"
-
             + "uniform float2 uOffset;\n"
-
             + "uniform float2 uSize;\n"
-
             + "uniform float uScale;\n"
-
-            + "uniform float uDepth;\n"
-
+            + "uniform float uRadius;\n"
+            + "uniform float uBezel;\n"
             + "uniform float uStrength;\n"
-
             + "uniform float uAberration;\n"
-
             + "uniform float uExposure;\n"
-
+            + "uniform float uSaturation;\n"
             + "uniform float3 uTintColor;\n"
-
             + "uniform float uTint;\n"
-
             + "uniform float uLiquid;\n"
-
             + "uniform float uWobble;\n"
-
             + "uniform float uPhase;\n"
-
             + "uniform float2 uPress;\n"
+            + "uniform float uSheen;\n"
+            + "uniform float uPressBoost;\n"
 
             + "float sdRoundRect(float2 p, float2 halfSize, float r) {\n"
-
             + "    float2 q = abs(p) - halfSize + r;\n"
-
             + "    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0, 0.0))) - r;\n"
-
             + "}\n"
 
-            + "float smoothStep(float a, float b, float t) {\n"
+            + "float2 sdGrad(float2 p, float2 halfSize, float r) {\n"
+            + "    float2 q = abs(p) - halfSize + r;\n"
+            + "    float sx = 1.0;\n"
+            + "    float sy = 1.0;\n"
+            + "    if (p.x < 0.0) { sx = -1.0; }\n"
+            + "    if (p.y < 0.0) { sy = -1.0; }\n"
+            + "    if (q.x > 0.0 || q.y > 0.0) {\n"
+            + "        float2 m = max(q, float2(0.0, 0.0));\n"
+            + "        float len = length(m);\n"
+            + "        if (len < 0.0001) { return float2(0.0, -1.0); }\n"
+            + "        return float2(sx * m.x / len, sy * m.y / len);\n"
+            + "    }\n"
+            + "    if (q.x > q.y) { return float2(sx, 0.0); }\n"
+            + "    return float2(0.0, sy);\n"
+            + "}\n"
 
-            + "    t = clamp((t - a) / (b - a), 0.0, 1.0);\n"
-
-            + "    return t * t * (3.0 - 2.0 * t);\n"
-
+            + "half4 gradeLens(half4 c) {\n"
+            + "    float3 rgb = float3(c.r, c.g, c.b);\n"
+            + "    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+            + "    rgb = mix(float3(luma, luma, luma), rgb, uSaturation);\n"
+            + "    rgb = rgb * uExposure;\n"
+            + "    rgb = mix(rgb, uTintColor, uTint);\n"
+            + "    return half4(half3(clamp(rgb, float3(0.0), float3(1.0))), 1.0);\n"
             + "}\n"
 
             + "half4 main(float2 coord) {\n"
-
-            + "    // coord arrives in the pane own pixels. Everything below works in\n"
-
-            + "    // backdrop pixels, because that is what uBackdrop indexes: the whole\n"
-
-            + "    // shader used to mix the two scales, which pushed every sample past the\n"
-
-            + "    // edge of the bitmap and made the panes read as flat black.\n"
-
             + "    float2 halfSize = uSize * 0.5;\n"
-
-            + "    float2 p = coord - halfSize;\n"
-
-            + "    float d = sdRoundRect(p, halfSize, min(halfSize.x, halfSize.y));\n"
-
-            + "    float edge = smoothStep(uDepth, 0.0, d);\n"
-
             + "    if (uLiquid <= 0.001) {\n"
-
-            + "        // Frosted fast path: one sample, no bend, no colour split.\n"
-
-            + "        float2 off = uOffset + coord * uScale;\n"
-
-            + "        half4 one = uBackdrop.eval(off);\n"
-
-            + "        float4 fc;\n"
-
-            + "        fc.r = one.r;\n"
-
-            + "        fc.g = one.g;\n"
-
-            + "        fc.b = one.b;\n"
-
-            + "        fc.a = 1.0;\n"
-
-            + "        fc.rgb = fc.rgb * uExposure;\n"
-
-            + "        fc.rgb = fc.rgb * (1.0 - uTint) + (fc.rgb * uTintColor) * uTint;\n"
-
-            + "        return half4(fc);\n"
-
+            + "        return gradeLens(uBackdrop.eval(uOffset + coord * uScale));\n"
             + "    }\n"
 
-            + "    // Liquid: the bend starts at the touch point and spreads outwards\n"
+            + "    float2 p = coord - halfSize;\n"
+            + "    float r = min(uRadius, min(halfSize.x, halfSize.y));\n"
+            + "    float d = sdRoundRect(p, halfSize, r);\n"
+            + "    float2 n = sdGrad(p, halfSize, r);\n"
 
-            + "    // as uLiquid rises, so a half-pressed button is liquid near the\n"
-
-            + "    // finger and still frosted at the far corner.\n"
+            + "    float bezel = max(uBezel, 1.0);\n"
+            + "    float t = clamp(-d / bezel, 0.0, 1.0);\n"
+            + "    float rim = 1.0 - t;\n"
+            + "    float bend = rim * rim;\n"
 
             + "    float2 rel = coord - uPress;\n"
+            + "    float dist = length(rel) / max(max(uSize.x, uSize.y), 1.0);\n"
+            + "    float wave = sin(uPhase - dist * 14.0) * uWobble;\n"
 
-            + "    float relLen = length(rel) / max(max(uSize.x, uSize.y), 1.0);\n"
+            + "    float pull = bezel * uStrength * bend * (1.0 + 0.55 * uPressBoost + 0.60 * wave);\n"
+            + "    float2 src = coord + n * pull;\n"
+            + "    float2 off = uOffset + src * uScale;\n"
 
-            + "    float spread = clamp(uLiquid * 2.6 - relLen * 1.6, 0.0, 1.0);\n"
+            + "    float2 caOff = n * (pull * uAberration * uScale);\n"
+            + "    half4 cr = uBackdrop.eval(off + caOff);\n"
+            + "    half4 cg = uBackdrop.eval(off);\n"
+            + "    half4 cb = uBackdrop.eval(off - caOff);\n"
 
-            + "    float ripple = 1.0 + uWobble * sin(uPhase - relLen * 14.0) * 0.6;\n"
+            + "    float3 rgb = float3(cr.r, cg.g, cb.b);\n"
+            + "    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));\n"
+            + "    rgb = mix(float3(luma, luma, luma), rgb, uSaturation);\n"
+            + "    rgb = rgb * uExposure;\n"
+            + "    rgb = mix(rgb, uTintColor, uTint);\n"
 
-            + "    float liq = clamp(uLiquid * mix(0.35, 1.0, spread) * ripple, 0.0, 1.35);\n"
+            + "    float2 L = float2(-0.545, -0.838);\n"
+            + "    float facing = dot(n, L);\n"
+            + "    float lit = clamp(facing, 0.0, 1.0);\n"
+            + "    float sheen = lit * lit * bend;\n"
+            + "    float edgeLine = smoothstep(0.80, 1.0, rim) * (0.30 + 0.70 * lit);\n"
+            + "    rgb = rgb + float3(1.0, 1.0, 1.0) * ((sheen * 0.55 + edgeLine * 0.35) * uSheen);\n"
 
-            + "    float bend = clamp(edge * liq, 0.0, 1.3);\n"
+            + "    float shade = clamp(-facing, 0.0, 1.0) * bend;\n"
+            + "    rgb = rgb * (1.0 - 0.28 * shade);\n"
 
-            + "    float scale = mix(1.0, uStrength, bend);\n"
-
-            + "    float2 scaled = halfSize + p * scale;\n"
-
-            + "    float2 offset = uOffset + scaled * uScale;\n"
-
-            + "    float ca = uAberration * bend;\n"
-
-            + "    float4 col;\n"
-
-            + "    col.r = uBackdrop.eval(offset * (1.0 + ca)).r;\n"
-
-            + "    col.g = uBackdrop.eval(offset).g;\n"
-
-            + "    col.b = uBackdrop.eval(offset * (1.0 - ca)).b;\n"
-
-            + "    col.a = 1.0;\n"
-
-            + "    col.rgb = col.rgb * uExposure;\n"
-
-            + "    // Tinting shifts the colour of what is already there rather than\n"
-
-            + "    // replacing it, so the refraction stays visible through it.\n"
-
-            + "    col.rgb = col.rgb * (1.0 - uTint) + (col.rgb * uTintColor) * uTint;\n"
-
-            + "    return half4(col);\n"
-
+            + "    return half4(half3(clamp(rgb, float3(0.0), float3(1.0))), 1.0);\n"
             + "}\n";
 
     private static Paint sharedPaint;
-    /** Which backdrop the cached shader samples, so a stale binding is caught. */
-    private static Bitmap boundBackdrop;
-    /** Panes that drew glass, and panes that had to fall back. For the probe. */
+    private static Paint rimPaint;
+
+    /** Panglasses that drew glass, and panes that had to fall back. For the probe. */
     private static int painted;
     private static int missed;
 
@@ -206,28 +154,18 @@ public final class GlassPainter {
         return missed;
     }
 
-    private static RuntimeShader sharedShader;
     private static boolean shaderUnusable;
 
-    /** Reused between panes so a redraw allocates no geometry. */
     private static final RectF SCRATCH_RECT = new RectF();
-    private static final Path SCRATCH_PATH = new Path();
+    private static final RectF RIM_RECT = new RectF();
     private static final int[] SCRATCH_LOCATION = new int[2];
 
-    /** Cached colour matrix for the frosted path; rebuilt when the theme changes. */
     private static ColorMatrixColorFilter frostFilter;
     private static int frostTintColor;
     private static float frostExposure = -1f;
-    private static float frostStrength = -1f;
+    private static float frostSaturation = -1f;
+    private static float frostTint = -1f;
 
-    /**
-     * Cached bitmap sample and matrix for the frosted path.
-     *
-     * <p>The backdrop identity decides the shader; the pane position only
-     * changes the matrix. Both used to be allocated per pane per frame, which
-     * on a records page of a dozen cards at several refreshes a second is a
-     * few hundred throwaway objects a second — enough to show up as jank.
-     */
     private static BitmapShader sampleShader;
     private static Bitmap sampleBound;
     private static final Matrix SAMPLE_MATRIX = new Matrix();
@@ -237,8 +175,6 @@ public final class GlassPainter {
 
     /** Resets the cached shader. Called when the style changes. */
     public static void resetShader() {
-        sharedShader = null;
-        boundBackdrop = null;
         shaderUnusable = false;
         frostFilter = null;
         sampleShader = null;
@@ -246,57 +182,212 @@ public final class GlassPainter {
     }
 
     /**
-     * Paints a frosted pane into {@code bounds}, in the view coordinate space.
+     * Paints a frosted pane (blurred snapshot + grade + rim highlight).
      *
-     * <p>This is the resting state of every pane: blurred backdrop plus tint,
-     * no refraction. Nothing is animated here; a pane only turns liquid through
-     * {@link #paintLiquid}, which a pressed button calls for itself.
-     *
-     * @param host the view the bounds belong to, used to work out where on
-     *             screen the pane sits. May be null, in which case the pane is
-     *             drawn from the top left of the backdrop.
+     * @param radiusPx corner radius in pixels.
+     * @param strokePx width of the rim highlight stroke in pixels.
      * @return false when there is no backdrop yet.
      */
-    public static boolean paint(Canvas canvas, Rect bounds, View host, float radiusPx,
-                                float thicknessPx, int tintColor, float tintAmount) {
-        return paintInternal(canvas, bounds, host, radiusPx, tintColor, tintAmount,
-                null, null, 0f, 0f, 0f, -1f, -1f);
+    public static boolean paint(Canvas canvas, Rect bounds, View host,
+                                float radiusPx, float strokePx) {
+        Bitmap backdrop = Backdrop.blurred();
+        if (backdrop == null || bounds.width() <= 0 || bounds.height() <= 0) {
+            missed++;
+            return false;
+        }
+        painted++;
+        float scale = Backdrop.blurredScale();
+        float offsetX = 0f;
+        float offsetY = 0f;
+        if (host != null) {
+            host.getLocationInWindow(SCRATCH_LOCATION);
+            offsetX = (SCRATCH_LOCATION[0] - Backdrop.originX()) * scale;
+            offsetY = (SCRATCH_LOCATION[1] - Backdrop.originY()) * scale;
+        }
+
+        Paint paint = basePaint();
+
+        if (sampleShader == null || sampleBound != backdrop) {
+            sampleShader = new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            sampleBound = backdrop;
+        }
+        SAMPLE_MATRIX.setScale(1f / scale, 1f / scale);
+        SAMPLE_MATRIX.postTranslate(-offsetX / scale, -offsetY / scale);
+        sampleShader.setLocalMatrix(SAMPLE_MATRIX);
+        paint.setShader(sampleShader);
+        paint.setColorFilter(frostFilter());
+        paint.setFilterBitmap(true);
+
+        RectF oval = SCRATCH_RECT;
+        oval.set(bounds);
+        drawPane(canvas, oval, radiusPx, paint);
+        drawRim(canvas, oval, radiusPx, strokePx, false);
+        return true;
     }
 
     /**
-     * Paints a liquid pane: the state a button enters while it is held.
+     * Paints a clear liquid lens.
      *
-     * <p>The caller supplies its own shader instance and the bitmap it samples.
-     * They cannot use the shared shader the frosted panes share: liquid
-     * uniforms differ from pane to pane, and one shared shader can only carry a
-     * single set of values per frame, which would make two panes being pressed
-     * fight over the press point.
-     *
-     * @param shader a shader created by {@link #createShader(Bitmap)}, may be
-     *               null on devices without AGSL (then the pane falls back to
-     *               frosted).
-     * @param source the sharp backdrop this shader was bound to.
-     * @param liquid 0 frosted to 1 fully liquid.
-     * @param wobble ripple amplitude, 0..1, decaying.
-     * @param phase  ripple phase in radians.
-     * @param pressX touch point inside the pane, in pixels.
-     * @param pressY touch point inside the pane, in pixels.
+     * @param shader  this pane's own shader bound to the sharp snapshot.
+     * @param bezelPx width of the refracting bezel in pixels.
+     * @param wobble  ripple amplitude, 0..1, decaying.
+     * @param phase   ripple phase in radians.
+     * @param pressX  touch point inside the pane, pixels.
+     * @param pressY  touch point inside the pane, pixels.
+     * @param pressBoost 0..1 extra refraction while the finger is down.
      */
-    public static boolean paintLiquid(Canvas canvas, Rect bounds, View host, float radiusPx,
-                                      int tintColor, float tintAmount,
+    public static boolean paintLiquid(Canvas canvas, Rect bounds, View host,
+                                      float radiusPx, float strokePx, float bezelPx,
                                       RuntimeShader shader, Bitmap source,
-                                      float liquid, float wobble, float phase,
-                                      float pressX, float pressY) {
-        return paintInternal(canvas, bounds, host, radiusPx, tintColor, tintAmount,
-                shader, source, liquid, wobble, phase, pressX, pressY);
+                                      float wobble, float phase,
+                                      float pressX, float pressY, float pressBoost) {
+        if (shader == null || source == null
+                || bounds.width() <= 0 || bounds.height() <= 0) {
+            missed++;
+            return false;
+        }
+        painted++;
+        float scale = Backdrop.sharpScale();
+        float offsetX = 0f;
+        float offsetY = 0f;
+        if (host != null) {
+            host.getLocationInWindow(SCRATCH_LOCATION);
+            offsetX = (SCRATCH_LOCATION[0] - Backdrop.originX()) * scale;
+            offsetY = (SCRATCH_LOCATION[1] - Backdrop.originY()) * scale;
+        }
+
+        RectF oval = SCRATCH_RECT;
+        oval.set(bounds);
+        float w = oval.width();
+        float h = oval.height();
+        float minSide = Math.min(w, h);
+
+        shader.setFloatUniform("uOffset", offsetX, offsetY);
+        shader.setFloatUniform("uSize", w, h);
+        shader.setFloatUniform("uScale", scale);
+        shader.setFloatUniform("uRadius", radiusPx);
+        shader.setFloatUniform("uBezel", Math.min(bezelPx, minSide * 0.32f));
+        shader.setFloatUniform("uStrength", Theme.GLASS_REFRACT);
+        shader.setFloatUniform("uAberration", Theme.LIQUID_ABERRATION);
+        shader.setFloatUniform("uExposure", Theme.GLASS_CLEAR_EXPOSURE);
+        shader.setFloatUniform("uSaturation", Theme.GLASS_CLEAR_SATURATION);
+        int tintColor = Theme.GLASS_CLEAR_TINT_COLOR;
+        shader.setFloatUniform("uTintColor",
+                ((tintColor >> 16) & 0xFF) / 255f,
+                ((tintColor >> 8) & 0xFF) / 255f,
+                (tintColor & 0xFF) / 255f);
+        shader.setFloatUniform("uTint", Theme.GLASS_CLEAR_TINT);
+        shader.setFloatUniform("uLiquid", 1f);
+        shader.setFloatUniform("uWobble", wobble);
+        shader.setFloatUniform("uPhase", phase);
+        shader.setFloatUniform("uPress", pressX, pressY);
+        shader.setFloatUniform("uSheen", Theme.GLASS_CLEAR_SHEEN);
+        shader.setFloatUniform("uPressBoost", pressBoost);
+
+        Paint paint = basePaint();
+        paint.setShader(shader);
+        paint.setColorFilter(null);
+
+        drawPane(canvas, oval, radiusPx, paint);
+        drawRim(canvas, oval, radiusPx, strokePx, true);
+        return true;
+    }
+
+    private static Paint basePaint() {
+        if (sharedPaint == null) {
+            sharedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        }
+        Paint paint = sharedPaint;
+        paint.setShader(null);
+        paint.setColorFilter(null);
+        paint.setAlpha(255);
+        return paint;
+    }
+
+    private static void drawPane(Canvas canvas, RectF oval, float radiusPx, Paint paint) {
+        canvas.drawRoundRect(oval, radiusPx, radiusPx, paint);
+    }
+
+    /**
+     * A hairline highlight around the pane: bright on the top edge where the
+     * light hits, almost gone at mid height, a fainter bounce at the bottom.
+     */
+    private static void drawRim(Canvas canvas, RectF oval, float radiusPx,
+                                float strokePx, boolean lens) {
+        if (rimPaint == null) {
+            rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            rimPaint.setStyle(Paint.Style.STROKE);
+        }
+        float inset = strokePx * 0.5f;
+        RIM_RECT.set(oval.left + inset, oval.top + inset,
+                oval.right - inset, oval.bottom - inset);
+        float rad = Math.max(0f, radiusPx - inset);
+        rimPaint.setStrokeWidth(strokePx);
+        rimPaint.setShader(new LinearGradient(oval.left, oval.top, oval.left, oval.bottom,
+                new int[]{Theme.GLASS_RIM_TOP, Theme.GLASS_RIM_MID, Theme.GLASS_RIM_BOTTOM},
+                new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
+        canvas.drawRoundRect(RIM_RECT, rad, rad, rimPaint);
+    }
+
+    /**
+     * Colour matrix for the frosted path: saturation, exposure, then mixing
+     * towards the flat tint colour (the same order the shader grade uses).
+     */
+    private static ColorMatrixColorFilter frostFilter() {
+        int tintColor = Theme.GLASS_FROST_TINT_COLOR;
+        float exposure = Theme.GLASS_FROST_EXPOSURE;
+        float saturation = Theme.GLASS_FROST_SATURATION;
+        float tint = Theme.GLASS_FROST_TINT;
+        if (frostFilter != null && frostTintColor == tintColor
+                && frostExposure == exposure && frostSaturation == saturation
+                && frostTint == tint) {
+            return frostFilter;
+        }
+        float tr = ((tintColor >> 16) & 0xFF) / 255f;
+        float tg = ((tintColor >> 8) & 0xFF) / 255f;
+        float tb = (tintColor & 0xFF) / 255f;
+        float inv = 1f - tint;
+        float base = inv * exposure;
+        float desat = 1f - saturation;
+        float wr = 0.2126f;
+        float wg = 0.7152f;
+        float wb = 0.0722f;
+        float[] m = new float[20];
+        // R
+        m[0] = base * (desat * wr + saturation);
+        m[1] = base * desat * wg;
+        m[2] = base * desat * wb;
+        m[3] = 0f;
+        m[4] = tint * tr * 255f;
+        // G
+        m[5] = base * desat * wr;
+        m[6] = base * (desat * wg + saturation);
+        m[7] = base * desat * wb;
+        m[8] = 0f;
+        m[9] = tint * tg * 255f;
+        // B
+        m[10] = base * desat * wr;
+        m[11] = base * desat * wg;
+        m[12] = base * (desat * wb + saturation);
+        m[13] = 0f;
+        m[14] = tint * tb * 255f;
+        // A
+        m[15] = 0f;
+        m[16] = 0f;
+        m[17] = 0f;
+        m[18] = 1f;
+        m[19] = 0f;
+        frostFilter = new ColorMatrixColorFilter(new ColorMatrix(m));
+        frostTintColor = tintColor;
+        frostExposure = exposure;
+        frostSaturation = saturation;
+        frostTint = tint;
+        return frostFilter;
     }
 
     /**
      * Creates an independent shader instance bound to one backdrop bitmap.
-     *
-     * <p>Used by the liquid panes. Returns null when AGSL is unavailable or the
-     * driver rejects the program; the caller then draws frosted instead of
-     * crashing.
+     * Returns null when AGSL is unavailable or the driver rejects the program.
      */
     public static RuntimeShader createShader(Bitmap backdrop) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
@@ -310,159 +401,6 @@ public final class GlassPainter {
             return shader;
         } catch (Throwable t) {
             shaderUnusable = true;
-            return null;
-        }
-    }
-
-    private static boolean paintInternal(Canvas canvas, Rect bounds, View host, float radiusPx,
-                                         int tintColor, float tintAmount,
-                                         RuntimeShader ownShader, Bitmap ownSource,
-                                         float liquid, float wobble, float phase,
-                                         float pressX, float pressY) {
-        Bitmap backdrop = ownSource != null ? ownSource : Backdrop.blurred();
-        if (backdrop == null || bounds.width() <= 0 || bounds.height() <= 0) {
-            // Counted so the settings readout can tell a missing backdrop from
-            // a pane that is simply too small to read.
-            missed++;
-            return false;
-        }
-        painted++;
-
-        float scale = Backdrop.captureScale();
-        float offsetX = 0f;
-        float offsetY = 0f;
-        if (host != null) {
-            host.getLocationInWindow(SCRATCH_LOCATION);
-            offsetX = (SCRATCH_LOCATION[0] - Backdrop.originX()) * scale;
-            offsetY = (SCRATCH_LOCATION[1] - Backdrop.originY()) * scale;
-        }
-
-        if (sharedPaint == null) {
-            sharedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        }
-        Paint paint = sharedPaint;
-        paint.setShader(null);
-        paint.setColorFilter(null);
-        paint.setAlpha(255);
-        RectF oval = SCRATCH_RECT;
-        oval.set(bounds);
-
-        // Frosted panes — which is what almost everything is, almost all of the
-        // time — do not run the lens shader at all. A plain bitmap sample plus a
-        // colour matrix produces the same tint for a fraction of the cost, and
-        // the records page is full of these panes: one per record card, all
-        // repainting whenever the backdrop is recaptured.
-        boolean liquidPath = liquid > 0.001f;
-        RuntimeShader shader = ownShader;
-        if (liquidPath && shader == null
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && !shaderUnusable) {
-            shader = obtainShader(backdrop);
-        }
-        if (liquidPath && shader != null) {
-            float minSide = Math.min(oval.width(), oval.height());
-            shader.setFloatUniform("uOffset", offsetX, offsetY);
-            shader.setFloatUniform("uSize", oval.width(), oval.height());
-            // The pane is measured in its own pixels, the backdrop in
-            // downscaled ones. This converts between them.
-            shader.setFloatUniform("uScale", scale);
-            // How far in from the edge the glass starts bending, and how much
-            // it magnifies there.
-            shader.setFloatUniform("uDepth", minSide * 0.90f);
-            shader.setFloatUniform("uStrength", 0.90f);
-            shader.setFloatUniform("uAberration", Theme.LIQUID_ABERRATION);
-            // Below one the pane sits darker than what is behind it; the light
-            // palette keeps this near one so the pale field survives.
-            shader.setFloatUniform("uExposure", Theme.GLASS_EXPOSURE);
-            // Heavy, but not opaque: the tint multiplies what is behind it,
-            // so the refraction still reads through the colour.
-            shader.setFloatUniform("uTint", Theme.GLASS_TINT_STRENGTH);
-            shader.setFloatUniform("uTintColor",
-                    ((tintColor >> 16) & 0xFF) / 255f,
-                    ((tintColor >> 8) & 0xFF) / 255f,
-                    (tintColor & 0xFF) / 255f);
-            shader.setFloatUniform("uLiquid", liquid);
-            shader.setFloatUniform("uWobble", wobble);
-            shader.setFloatUniform("uPhase", phase);
-            shader.setFloatUniform("uPress", pressX, pressY);
-            paint.setShader(shader);
-        } else {
-            // Frosted, or a device without AGSL: sample the backdrop directly
-            // and fold the exposure and tint into a colour matrix. Both the
-            // shader and the matrix are reused across panes; only the
-            // translation below is per-pane.
-            if (sampleShader == null || sampleBound != backdrop) {
-                sampleShader = new BitmapShader(
-                        backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-                sampleBound = backdrop;
-            }
-            SAMPLE_MATRIX.setScale(1f / scale, 1f / scale);
-            SAMPLE_MATRIX.postTranslate(-offsetX / scale, -offsetY / scale);
-            sampleShader.setLocalMatrix(SAMPLE_MATRIX);
-            paint.setShader(sampleShader);
-            paint.setColorFilter(frostFilter(tintColor));
-        }
-        canvas.save();
-        Path outline = SCRATCH_PATH;
-        outline.reset();
-        outline.addRoundRect(oval, radiusPx, radiusPx, Path.Direction.CW);
-        canvas.clipPath(outline);
-        canvas.drawRect(oval, paint);
-        canvas.restore();
-        return true;
-    }
-
-    /**
-     * Colour matrix that applies the glass brightness and tint to a sample.
-     *
-     * Matches what the shader computes for the same two numbers:
-     * out = c * exposure * (1 - tint + tint * tintColor), which is a per
-     * channel multiply and therefore a diagonal matrix. Cached because the
-     * values only change when the theme does.
-     */
-    private static ColorMatrixColorFilter frostFilter(int tintColor) {
-        float exposure = Theme.GLASS_EXPOSURE;
-        float tint = Theme.GLASS_TINT_STRENGTH;
-        if (frostFilter != null && frostTintColor == tintColor
-                && frostExposure == exposure && frostStrength == tint) {
-            return frostFilter;
-        }
-        float inv = 1f - tint;
-        float cr = ((tintColor >> 16) & 0xFF) / 255f;
-        float cg = ((tintColor >> 8) & 0xFF) / 255f;
-        float cb = (tintColor & 0xFF) / 255f;
-        ColorMatrix matrix = new ColorMatrix();
-        matrix.setScale(exposure * (inv + tint * cr),
-                exposure * (inv + tint * cg),
-                exposure * (inv + tint * cb),
-                1f);
-        frostFilter = new ColorMatrixColorFilter(matrix);
-        frostTintColor = tintColor;
-        frostExposure = exposure;
-        frostStrength = tint;
-        return frostFilter;
-    }
-
-    private static RuntimeShader obtainShader(Bitmap backdrop) {
-        try {
-            // Rebuilt whenever the backdrop bitmap changes identity. The
-            // backdrop is replaced every refresh and the old bitmap is
-            // recycled, so a cached shader kept sampling freed memory: the
-            // panes froze on the first frame they ever saw, and repainting only
-            // re-drew that same dead frame.
-            if (sharedShader == null || boundBackdrop != backdrop) {
-                RuntimeShader created = new RuntimeShader(AGSL);
-                created.setInputBuffer("uBackdrop",
-                        new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-                sharedShader = created;
-                boundBackdrop = backdrop;
-            }
-            return sharedShader;
-        } catch (Throwable t) {
-            // The program is compiled by the driver on first use. A driver that
-            // rejects it must not take the whole interface down with it.
-            shaderUnusable = true;
-            sharedShader = null;
             return null;
         }
     }

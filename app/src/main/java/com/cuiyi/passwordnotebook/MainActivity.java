@@ -1147,7 +1147,7 @@ public class MainActivity extends Activity {
         view.setGravity(Gravity.CENTER);
         view.setSingleLine(true);
         view.setPadding(dp(6), dp(6), dp(6), dp(6));
-        view.setBackground(buttonBackground());
+        view.setBackground(buttonBackground(false));
         // No fixed height. A hard 32dp was shorter than the label plus its
         // padding, so the text was clipped, the same mistake the sort chips had.
         view.setMinHeight(dp(32));
@@ -1967,6 +1967,7 @@ public class MainActivity extends Activity {
      */
     private TextView sortChip(String label, final String mode) {
         TextView chip = button(label, Theme.TEXT_ACCENT);
+        chip.setBackground(buttonBackground(false));
         chip.setTextSize(Theme.SIZE_TINY);
         // A fixed height clipped the label. button() already adds 11dp of
         // vertical padding on both sides, so the text needs more room than a
@@ -3315,7 +3316,7 @@ public class MainActivity extends Activity {
      * The old 130 ms came from the rain, where the glyphs moved fast enough to
      * make the cadence visible.
      */
-    private static final long CAPTURE_INTERVAL_MS = 250L;
+    private static final long CAPTURE_INTERVAL_MS = 200L;
 
     /**
      * A card container in the current style.
@@ -3326,8 +3327,7 @@ public class MainActivity extends Activity {
     private LinearLayout cardColumn(int orientation) {
         boolean horizontal = orientation == LinearLayout.HORIZONTAL;
         if (style == Theme.STYLE_GLASS) {
-            GlassCard glass = new GlassCard(this, Theme.cornerCard(),
-                    Theme.GLASS_THICKNESS_DP, Theme.GLASS_TINT_COLOR, Theme.GLASS_TINT);
+            GlassCard glass = new GlassCard(this, Theme.cornerCard());
             glass.setOrientation(orientation);
             if (horizontal) {
                 glass.setGravity(Gravity.CENTER_VERTICAL);
@@ -3467,11 +3467,10 @@ public class MainActivity extends Activity {
             return;
         }
         AuroraBackdrop field = style == Theme.STYLE_GLASS ? aurora : null;
-        // No blur: the backdrop is just the aurora field now, and blurring a
-        // smooth gradient produces the same gradient. Skipping the blur also
-        // skips its GPU-to-CPU readback on every refresh — the thing that made
-        // the records list drop frames.
-        if (Backdrop.capture(sizeSource, rain, field, scrimLayer, Theme.BG_DEEP, 0f)) {
+        // Two snapshots per refresh: a sharp one for liquid lenses and a low
+        // resolution one that bilinear filtering turns into frosted glass.
+        Backdrop.setSoftnessLevel(glassBlurIndex);
+        if (Backdrop.capture(sizeSource, rain, field, scrimLayer, Theme.BG_DEEP)) {
             // The panes have to be invalidated one by one. Invalidating their
             // parent is not enough: an unchanged display list is reused and
             // onDraw never runs again, which left the rain frozen in the glass.
@@ -3512,10 +3511,10 @@ public class MainActivity extends Activity {
             return "关闭动画，纯色面板。最清晰、最省电。";
         }
         if (style == Theme.STYLE_GLASS) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                return "本机系统不支持背景模糊，效果会退化为半透明面板。";
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                return "本机系统不支持着色器折射，效果会退化为半透明面板。";
             }
-            return "面板实时采样并模糊背后的画面，边缘带折射。"
+            return "卡片是磨砂玻璃，按钮是液态镜头，边缘会折射背后的极光。"
                     + "开销最大，若卡顿可换回前两种。";
         }
         return "雨中霓虹，半透明面板。";
@@ -3523,6 +3522,7 @@ public class MainActivity extends Activity {
 
     private TextView styleChip(String label, final int index, final TextView note) {
         final TextView chip = button(label, Theme.TEXT_ACCENT);
+        chip.setBackground(buttonBackground(false));
         chip.setTextSize(Theme.SIZE_TINY);
         chip.setPadding(dp(Theme.SPACE_S), dp(Theme.SPACE_S),
                 dp(Theme.SPACE_S), dp(Theme.SPACE_S));
@@ -3560,16 +3560,21 @@ public class MainActivity extends Activity {
      * returns the drawable interface rather than a gradient.
      */
     private android.graphics.drawable.Drawable buttonBackground() {
+        return buttonBackground(true);
+    }
+
+    /**
+     * @param liquid true for a clear lens (main actions), false for the
+     *               frosted grade that matches the cards (chips and tags).
+     */
+    private android.graphics.drawable.Drawable buttonBackground(boolean liquid) {
+        if (style == Theme.STYLE_GLASS) {
+            return new GlassDrawable(getResources().getDisplayMetrics().density,
+                    Theme.cornerCard(), liquid);
+        }
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setCornerRadius(dp(Theme.cornerCard()));
-        if (style == Theme.STYLE_GLASS) {
-            // Frosted while at rest, liquid while held; the press driver
-            // (LIQUID_TOUCH) is what flips the drawable between the two.
-            return new GlassDrawable(getResources().getDisplayMetrics().density,
-                    Theme.cornerCard(), Theme.GLASS_THICKNESS_DP,
-                    Theme.GLASS_TINT_COLOR, Theme.GLASS_TINT);
-        }
         drawable.setColor(style == Theme.STYLE_MINIMAL
                 ? Theme.BUTTON_BG_MINIMAL : Theme.BUTTON_BG);
         drawable.setStroke(dp(Theme.strokeWidth()), Theme.SURFACE_STROKE);

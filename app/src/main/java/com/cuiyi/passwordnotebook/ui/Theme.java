@@ -91,7 +91,6 @@ public final class Theme {
     private static final int CYBER_TAG_FILL = 0x2E00FF88;
     private static final int CYBER_TAG_FILL_ACTIVE = 0x6600FF88;
     private static final int CYBER_TAG_STROKE = 0x5510C060;
-    private static final int CYBER_GLASS_TINT_COLOR = 0xFF7FFFD8;
     /**
      * Switches the whole palette.
      *
@@ -140,9 +139,22 @@ public final class Theme {
                 TAG_FILL = 0x2E7FD4FF;
                 TAG_FILL_ACTIVE = 0x667FD4FF;
                 TAG_STROKE = 0x557FD4FF;
-                GLASS_TINT_COLOR = 0xFFBBD4F0;
-                GLASS_EXPOSURE = 0.60f;
-                GLASS_TINT_STRENGTH = 0.62f;
+                // Liquid glass: nearly clear, only a cool hint and a lift in
+                // saturation so what is behind reads brighter, not greyer.
+                GLASS_CLEAR_TINT_COLOR = 0xFFCFE2FF;
+                GLASS_CLEAR_TINT = 0.09f;
+                GLASS_CLEAR_EXPOSURE = 1.06f;
+                GLASS_CLEAR_SATURATION = 1.22f;
+                GLASS_CLEAR_SHEEN = 0.55f;
+                // Frosted: a smoked panel. It has to sit clearly below the
+                // backdrop's brightness or light text on top loses contrast.
+                GLASS_FROST_TINT_COLOR = 0xFF0E1828;
+                GLASS_FROST_TINT = 0.44f;
+                GLASS_FROST_EXPOSURE = 0.98f;
+                GLASS_FROST_SATURATION = 1.06f;
+                GLASS_RIM_TOP = 0x80FFFFFF;
+                GLASS_RIM_MID = 0x12FFFFFF;
+                GLASS_RIM_BOTTOM = 0x2EFFFFFF;
             } else {
                 BG_DEEP = 0xFFE9EEF6;
                 SCANLINE = 0;
@@ -163,14 +175,21 @@ public final class Theme {
                 TAG_FILL = 0x1F1E6FD9;
                 TAG_FILL_ACTIVE = 0x4D1E6FD9;
                 TAG_STROKE = 0x331E6FD9;
-                GLASS_TINT_COLOR = 0xFFFFFFFF;
-                GLASS_EXPOSURE = 1.0f;
-                GLASS_TINT_STRENGTH = 0.30f;
+                GLASS_CLEAR_TINT_COLOR = 0xFFFFFFFF;
+                GLASS_CLEAR_TINT = 0.12f;
+                GLASS_CLEAR_EXPOSURE = 1.02f;
+                GLASS_CLEAR_SATURATION = 1.14f;
+                GLASS_CLEAR_SHEEN = 0.85f;
+                GLASS_FROST_TINT_COLOR = 0xFFFFFFFF;
+                GLASS_FROST_TINT = 0.56f;
+                GLASS_FROST_EXPOSURE = 1.0f;
+                GLASS_FROST_SATURATION = 1.06f;
+                GLASS_RIM_TOP = 0xE6FFFFFF;
+                GLASS_RIM_MID = 0x40FFFFFF;
+                GLASS_RIM_BOTTOM = 0x14000000;
             }
             return;
         }
-        GLASS_EXPOSURE = 0.60f;
-        GLASS_TINT_STRENGTH = 0.62f;
         if (style == STYLE_MINIMAL) {
             BG_DEEP = 0xFF0B0D11;
             SCANLINE = 0x0CFFFFFF;
@@ -191,7 +210,6 @@ public final class Theme {
             TAG_FILL = 0x1F8AB4E8;
             TAG_FILL_ACTIVE = 0x4D8AB4E8;
             TAG_STROKE = 0x338AB4E8;
-            GLASS_TINT_COLOR = 0xFFBFD4E8;
             return;
         }
         BG_DEEP = CYBER_BG_DEEP;
@@ -213,7 +231,6 @@ public final class Theme {
         TAG_FILL = CYBER_TAG_FILL;
         TAG_FILL_ACTIVE = CYBER_TAG_FILL_ACTIVE;
         TAG_STROKE = CYBER_TAG_STROKE;
-        GLASS_TINT_COLOR = CYBER_GLASS_TINT_COLOR;
     }
     // ---- interface styles ----
     /**
@@ -243,65 +260,60 @@ public final class Theme {
     /** Nearly opaque: the minimal style wants legibility, not depth. */
     public static final int SURFACE_MINIMAL = 0xF20C1218;
 
-    /** Glass: how far the blur reaches, and how much colour is mixed in. */
-    /**
-     * Backdrop blur, in dp.
-     *
-     * Chosen alongside a wide refraction band: when most of the pane bends and
-     * there is little unrefracted glass to look through, a light blur leaves the
-     * distortion looking hard and synthetic.
-     */
-    /**
-     * Backdrop blur, in dp.
-     *
-     * Kept small on purpose. The rain glyphs are 56px tall and the backdrop is
-     * captured at half resolution, so the blur radius is effectively doubled
-     * before it reaches the bitmap being sampled. At 26dp it exceeded the
-     * glyph height outright and the rain was smeared into flat colour, which
-     * is why the panes looked empty even while the rain was running.
-     */
-    public static final int GLASS_BLUR_DP = 9;
-    public static final int GLASS_THICKNESS_DP = 16;
-    /**
-     * Fill for small controls in the glass style.
-     *
-     * Buttons do not get the pane treatment. They are small enough that the
-     * refraction band covers the whole shape, which turned them into pale
-     * lozenges rather than glass, and stacking them on glass cards doubled
-     * the visual noise. A plain translucent fill reads as part of the same
-     * material without any of that.
-     */
-    public static final int SURFACE_ON_GLASS = 0x33FFFFFF;
-    public static final float GLASS_TINT = 0.04f;
-    public static int GLASS_TINT_COLOR = 0xFF7FFFD8;
-    /**
-     * Brightness and tint the glass applies to what it samples.
-     *
-     * They live here rather than as constants in the shader because light and
-     * dark glass need different answers: dark glass sits below the backdrop to
-     * read as glass over a night scene, while light glass has to keep the pale
-     * backdrop pale or every card would become a grey slab.
-     */
-    public static float GLASS_EXPOSURE = 0.60f;
-    public static float GLASS_TINT_STRENGTH = 0.62f;
+    // ---- glass material (glass style) ----
 
-    // ---- liquid press (glass style buttons) ----
+    /** Fill used when no backdrop is available yet. */
+    public static final int SURFACE_ON_GLASS = 0x33FFFFFF;
+
     /**
-     * Frosted is the resting state of every pane; a button only becomes liquid
-     * while it is held. These numbers drive that transition.
+     * Two grades of the material.
+     *
+     * FROST: blurred backdrop + a fairly strong tint. Every card is this.
+     * CLEAR: sharp backdrop seen through a lens that bends at the rim; the
+     * middle stays almost untouched, only slightly lifted in brightness and
+     * saturation. Action buttons are this.
+     *
+     * Both are set per light / dark in useStyle().
      */
-    /** How long the pane takes to turn liquid on press. */
+    public static int GLASS_FROST_TINT_COLOR = 0xFF0E1828;
+    public static float GLASS_FROST_TINT = 0.44f;
+    public static float GLASS_FROST_EXPOSURE = 0.98f;
+    public static float GLASS_FROST_SATURATION = 1.06f;
+
+    public static int GLASS_CLEAR_TINT_COLOR = 0xFFCFE2FF;
+    public static float GLASS_CLEAR_TINT = 0.09f;
+    public static float GLASS_CLEAR_EXPOSURE = 1.06f;
+    public static float GLASS_CLEAR_SATURATION = 1.22f;
+    /** Brightness of the rim sheen on a clear lens; 0 disables it. */
+    public static float GLASS_CLEAR_SHEEN = 0.55f;
+
+    /** Highlights drawn along the border of every frosted pane. */
+    public static int GLASS_RIM_TOP = 0x80FFFFFF;
+    public static int GLASS_RIM_MID = 0x12FFFFFF;
+    public static int GLASS_RIM_BOTTOM = 0x2EFFFFFF;
+
+    /** Width of the refracting bezel of a clear lens, in dp. */
+    public static final int GLASS_BEZEL_DP = 18;
+    /** How strongly the bezel pulls the backdrop, 0..1. */
+    public static final float GLASS_REFRACT = 0.90f;
+    /** Corner radius for the small rim stroke. */
+    public static final int GLASS_RIM_DP = 1;
+
+    // ---- liquid press (clear lenses) ----
+
+    /** How long the lens takes to reach full press. */
     public static final long LIQUID_IN_MS = 140L;
-    /** How long it takes to settle back to frosted after release. */
+    /** How long it takes to settle after release. */
     public static final long LIQUID_OUT_MS = 260L;
     /** How long the ripple from one press / release lasts. */
     public static final long LIQUID_WOBBLE_MS = 520L;
     /** How far the ripple phase sweeps during that run (radians, about 2 turns). */
     public static final float LIQUID_WOBBLE_SWEEP = 12.6f;
     /** RGB split of the liquid lens; bigger, more colour fringe at the bend. */
-    public static final float LIQUID_ABERRATION = 0.05f;
+    public static final float LIQUID_ABERRATION = 0.06f;
     /** Squash applied to the button while held; release springs back to 1. */
-    public static final float LIQUID_PRESS_SCALE = 0.94f;
+    public static final float LIQUID_PRESS_SCALE = 0.95f;
+
     // ---- glassmorphism ----
 
     /**
@@ -321,17 +333,9 @@ public final class Theme {
     public static final int GLASS_STROKE_WIDTH = 1;
 
     /**
-     * Blur radii, in dp.
-     *
-     * Each blurred card costs a GPU pass, so these stay modest. The values are
-     * far enough apart that the three settings are tellable apart at a glance
-     * without the heaviest one turning scrolling into a slideshow.
+     * Softness of the frosted backdrop: 0 crisp, 1 medium, 2 very soft.
+     * The scale each level stands for lives in Backdrop.
      */
-    public static final int GLASS_BLUR_LIGHT = 10;
-    public static final int GLASS_BLUR_MEDIUM = 20;
-    public static final int GLASS_BLUR_HEAVY = 34;
-
-    /** Index of the middle setting, used as the default. */
     public static final int GLASS_BLUR_DEFAULT = 1;
 
     /**
