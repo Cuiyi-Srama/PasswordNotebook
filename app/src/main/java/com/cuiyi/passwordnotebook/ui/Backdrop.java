@@ -124,11 +124,6 @@ public final class Backdrop {
         originX = location[0];
         originY = location[1];
 
-        // Advance the drift once per refresh, so the sharp and soft snapshots
-        // show the same moment.
-        if (aurora != null) {
-            aurora.tick();
-        }
         render(sharp, SHARP_SCALE, fullWidth, fullHeight, rain, aurora, scrim, baseColor);
         render(soft, softScale, fullWidth, fullHeight, rain, aurora, scrim, baseColor);
         return true;

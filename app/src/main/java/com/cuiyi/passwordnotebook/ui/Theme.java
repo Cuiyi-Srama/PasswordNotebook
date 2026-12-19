@@ -68,6 +68,8 @@ public final class Theme {
     public static int SURFACE_STRONG = 0xCC0A1220;
     /** Inner field colour. */
     public static int FIELD = 0x441A3A2A;
+    /** Hairline around recessed wells (inputs, password display). */
+    public static int WELL_STROKE = 0x4480FFA0;
     /** Border of glass cards. */
     public static int SURFACE_STROKE = 0x4480FFA0;
 
@@ -126,7 +128,11 @@ public final class Theme {
                 SCRIM_STRONG = 0x00000000;
                 SURFACE = 0x33FFFFFF;
                 SURFACE_STRONG = 0xCC101826;
-                FIELD = 0x22FFFFFF;
+                TABS_BG = 0x00000000;
+                // Recessed wells are darker than the base, not lighter: a well
+                // has to read as a hole in the surface, never as a raised pane.
+                FIELD = 0x66000000;
+                WELL_STROKE = 0x1FFFFFFF;
                 SURFACE_STROKE = 0x33FFFFFF;
                 TEXT_PRIMARY = 0xFFEAF2FF;
                 TEXT_SECONDARY = 0xFF9FB4CC;
@@ -162,7 +168,9 @@ public final class Theme {
                 SCRIM_STRONG = 0x00000000;
                 SURFACE = 0x33FFFFFF;
                 SURFACE_STRONG = 0xF2FFFFFF;
+                TABS_BG = 0x00000000;
                 FIELD = 0x14000000;
+                WELL_STROKE = 0x1A000000;
                 SURFACE_STROKE = 0x22000000;
                 TEXT_PRIMARY = 0xFF1A2230;
                 TEXT_SECONDARY = 0xFF5B6B80;
@@ -197,7 +205,9 @@ public final class Theme {
             SCRIM_STRONG = 0xE00B0D11;
             SURFACE = 0xF2171A20;
             SURFACE_STRONG = 0xFA0D1014;
+            TABS_BG = 0xFA0D1014;
             FIELD = 0x1FFFFFFF;
+            WELL_STROKE = 0x1FFFFFFF;
             SURFACE_STROKE = 0x1FFFFFFF;
             TEXT_PRIMARY = 0xFFE3E6EB;
             TEXT_SECONDARY = 0xFF9BA3AE;
@@ -218,7 +228,9 @@ public final class Theme {
         SCRIM_STRONG = CYBER_SCRIM_STRONG;
         SURFACE = CYBER_SURFACE;
         SURFACE_STRONG = CYBER_SURFACE_STRONG;
+        TABS_BG = SURFACE_STRONG;
         FIELD = CYBER_FIELD;
+        WELL_STROKE = CYBER_SURFACE_STROKE;
         SURFACE_STROKE = CYBER_SURFACE_STROKE;
         TEXT_PRIMARY = CYBER_TEXT_PRIMARY;
         TEXT_SECONDARY = CYBER_TEXT_SECONDARY;
@@ -259,6 +271,9 @@ public final class Theme {
     public static boolean NIGHT = true;
     /** Nearly opaque: the minimal style wants legibility, not depth. */
     public static final int SURFACE_MINIMAL = 0xF20C1218;
+
+    /** Tab strip fill; transparent in the glass style so it floats on the field. */
+    public static int TABS_BG = 0xCC0A1220;
 
     // ---- glass material (glass style) ----
 

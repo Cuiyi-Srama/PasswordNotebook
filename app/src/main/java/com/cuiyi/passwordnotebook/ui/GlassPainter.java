@@ -155,6 +155,8 @@ public final class GlassPainter {
     }
 
     private static boolean shaderUnusable;
+    private static RuntimeShader lensShader;
+    private static Bitmap lensSource;
 
     private static final RectF SCRATCH_RECT = new RectF();
     private static final RectF RIM_RECT = new RectF();
@@ -176,6 +178,8 @@ public final class GlassPainter {
     /** Resets the cached shader. Called when the style changes. */
     public static void resetShader() {
         shaderUnusable = false;
+        lensShader = null;
+        lensSource = null;
         frostFilter = null;
         sampleShader = null;
         sampleBound = null;
@@ -386,22 +390,33 @@ public final class GlassPainter {
     }
 
     /**
-     * Creates an independent shader instance bound to one backdrop bitmap.
-     * Returns null when AGSL is unavailable or the driver rejects the program.
+     * The single lens shader. The style gives every screen at most one liquid
+     * focal control, so one instance is enough: it is bound lazily to the sharp
+     * snapshot and only rebuilt if that bitmap is ever replaced (size change or
+     * the style being re-entered). Returns null when AGSL is unavailable.
      */
-    public static RuntimeShader createShader(Bitmap backdrop) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-                || shaderUnusable || backdrop == null || backdrop.isRecycled()) {
+    public static RuntimeShader lensShader() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || shaderUnusable) {
             return null;
         }
-        try {
-            RuntimeShader shader = new RuntimeShader(AGSL);
-            shader.setInputBuffer("uBackdrop",
-                    new BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
-            return shader;
-        } catch (Throwable t) {
-            shaderUnusable = true;
+        Bitmap source = Backdrop.sharp();
+        if (source == null || source.isRecycled()) {
             return null;
         }
+        if (lensShader == null || lensSource != source) {
+            try {
+                RuntimeShader created = new RuntimeShader(AGSL);
+                created.setInputBuffer("uBackdrop",
+                        new BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+                lensShader = created;
+                lensSource = source;
+            } catch (Throwable t) {
+                shaderUnusable = true;
+                lensShader = null;
+                lensSource = null;
+                return null;
+            }
+        }
+        return lensShader;
     }
 }

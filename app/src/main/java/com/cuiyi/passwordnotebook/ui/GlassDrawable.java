@@ -45,10 +45,6 @@ public class GlassDrawable extends Drawable {
     private ValueAnimator rippleAnim;
     private ValueAnimator pressAnim;
 
-    private RuntimeShader ownShader;
-    private Bitmap ownShaderSource;
-    private boolean ownShaderUnusable;
-
     private static final Paint FALLBACK_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final RectF FALLBACK_RECT = new RectF();
 
@@ -176,7 +172,7 @@ public class GlassDrawable extends Drawable {
         boolean painted = false;
         if (liquidGlass) {
             Bitmap sharp = Backdrop.sharp();
-            RuntimeShader shader = sharp == null ? null : ownShaderFor(sharp);
+            RuntimeShader shader = sharp == null ? null : GlassPainter.lensShader();
             if (shader != null) {
                 painted = GlassPainter.paintLiquid(canvas, bounds, host, radius, stroke,
                         dp(Theme.GLASS_BEZEL_DP), shader, sharp,
@@ -191,23 +187,6 @@ public class GlassDrawable extends Drawable {
             FALLBACK_RECT.set(bounds);
             canvas.drawRoundRect(FALLBACK_RECT, radius, radius, FALLBACK_PAINT);
         }
-    }
-
-    private RuntimeShader ownShaderFor(Bitmap source) {
-        if (ownShaderUnusable || source == null
-                || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return null;
-        }
-        if (ownShader == null || ownShaderSource != source) {
-            RuntimeShader created = GlassPainter.createShader(source);
-            if (created == null) {
-                ownShaderUnusable = true;
-                return null;
-            }
-            ownShader = created;
-            ownShaderSource = source;
-        }
-        return ownShader;
     }
 
     @Override

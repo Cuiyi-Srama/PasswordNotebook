@@ -566,7 +566,7 @@ public class MainActivity extends Activity {
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setBackgroundColor(Theme.SURFACE_STRONG);
+        tabs.setBackgroundColor(Theme.TABS_BG);
         tabs.setPadding(dp(Theme.PAD_SCREEN_H), dp(Theme.SPACE_S),
                 dp(Theme.PAD_SCREEN_H), dp(Theme.SPACE_S));
 
@@ -614,6 +614,20 @@ public class MainActivity extends Activity {
 
         root.addView(column, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
+        // A resize (rotation, fold, split screen) needs a fresh snapshot at
+        // the new size; nothing else does.
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if ((right - left) != (oldRight - oldLeft)
+                        || (bottom - top) != (oldBottom - oldTop)) {
+                    if (style == Theme.STYLE_GLASS) {
+                        refreshBackdrop();
+                    }
+                }
+            }
+        });
         showTab(0);
     }
 
@@ -630,7 +644,7 @@ public class MainActivity extends Activity {
                     ? "已锁定。输入主密码继续，或使用指纹解锁。"
                     : "还没有创建密码库。"));
             contentArea.addView(space(10));
-            contentArea.addView(fullButton("解锁", Theme.TEXT_ACCENT,
+            contentArea.addView(primaryButton("解锁", Theme.TEXT_ACCENT,
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -954,7 +968,8 @@ public class MainActivity extends Activity {
         // buttons visibly jumped. Long values shrink instead of wrapping onto
         // an ever-growing number of lines.
         ScrollView passwordBox = new ScrollView(this);
-        passwordBox.setBackground(styleCardBackground());
+        passwordBox.setBackground(style == Theme.STYLE_GLASS
+                ? wellBackground(Theme.cornerField()) : styleCardBackground());
         passwordBox.setFillViewport(true);
         // The box keeps a fixed height so the controls below it do not jump on
         // every regeneration. That height is scaled with the system font size,
@@ -989,14 +1004,18 @@ public class MainActivity extends Activity {
         strengthView.setPadding(0, dp(6), 0, dp(6));
         root.addView(strengthView);
 
-        LinearLayout actions = row();
-        actions.addView(weightedButton("重新生成", Theme.TEXT_ACCENT, new View.OnClickListener() {
+        // The one liquid lens of this screen: the primary action, on its own
+        // full-width row so nothing competes with it.
+        root.addView(primaryButton("重新生成", Theme.TEXT_ACCENT, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Animations.pressFeedback(v);
                 regenerate();
             }
         }));
+
+        LinearLayout actions = row();
+        actions.setPadding(0, dp(8), 0, 0);
         actions.addView(weightedButton("复制", Theme.TEXT_ACCENT, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -3257,6 +3276,24 @@ public class MainActivity extends Activity {
         return view;
     }
 
+    /**
+     * The single liquid focal control of a screen.
+     *
+     * Only the primary action of a screen may use it (unlock, regenerate).
+     * Browsing and settings screens have no primary action and therefore no
+     * liquid element at all; keeping the lens unique is what keeps it a focal
+     * point and keeps the shader cost to one small pane.
+     */
+    private TextView primaryButton(String text, int color, View.OnClickListener listener) {
+        TextView view = button(text, color);
+        if (style == Theme.STYLE_GLASS) {
+            view.setBackground(buttonBackground(true));
+        }
+        view.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
+        view.setOnClickListener(listener);
+        return view;
+    }
+
     private EditText textInput(String hintText) {
         EditText field = new EditText(this);
         field.setHint(hintText);
@@ -3316,7 +3353,8 @@ public class MainActivity extends Activity {
      * The old 130 ms came from the rain, where the glyphs moved fast enough to
      * make the cadence visible.
      */
-    private static final long CAPTURE_INTERVAL_MS = 200L;
+    private static final long CAPTURE_RETRY_MS = 80L;
+    private int backdropRetries;
 
     /**
      * A card container in the current style.
@@ -3402,6 +3440,7 @@ public class MainActivity extends Activity {
             return;
         }
         capturingBackdrop = true;
+        backdropRetries = 0;
         backdropHandler.post(backdropRefresh);
     }
 
@@ -3411,11 +3450,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Re-renders the blurred backdrop the glass panes sample.
+     * Captures the backdrop the glass panes sample.
      *
-     * Not per frame: the rain drifts slowly and the result is blurred anyway,
-     * so a few captures a second look identical to a continuous one at a
-     * fraction of the cost.
+     * Only on demand: when the style is applied, when the window size changes
+     * and when the app comes back to the foreground. The aurora is frozen, so
+     * a periodic recapture would only burn battery and redraw every pane five
+     * times a second for an identical image.
      */
     private final Runnable backdropRefresh = new Runnable() {
         @Override
@@ -3423,8 +3463,15 @@ public class MainActivity extends Activity {
             if (!capturingBackdrop) {
                 return;
             }
-            refreshBackdrop();
-            backdropHandler.postDelayed(this, CAPTURE_INTERVAL_MS);
+            if (refreshBackdrop()) {
+                capturingBackdrop = false;
+                return;
+            }
+            // Layout may not have happened yet on the first frame.
+            backdropRetries++;
+            if (backdropRetries <= 20) {
+                backdropHandler.postDelayed(this, CAPTURE_RETRY_MS);
+            }
         }
     };
 
@@ -3459,23 +3506,25 @@ public class MainActivity extends Activity {
                 + "  sdk=" + Build.VERSION.SDK_INT);
     }
 
-    private void refreshBackdrop() {
+    private boolean refreshBackdrop() {
         // The glass style no longer draws the rain, so the root layout is the
         // panel that has real geometry to measure.
         View sizeSource = rootLayout != null ? rootLayout : rain;
         if (sizeSource == null || sizeSource.getWidth() <= 0 || sizeSource.getHeight() <= 0) {
-            return;
+            return false;
         }
         AuroraBackdrop field = style == Theme.STYLE_GLASS ? aurora : null;
-        // Two snapshots per refresh: a sharp one for liquid lenses and a low
+        // Two snapshots per refresh: a sharp one for the liquid lens and a low
         // resolution one that bilinear filtering turns into frosted glass.
         Backdrop.setSoftnessLevel(glassBlurIndex);
         if (Backdrop.capture(sizeSource, rain, field, scrimLayer, Theme.BG_DEEP)) {
             // The panes have to be invalidated one by one. Invalidating their
             // parent is not enough: an unchanged display list is reused and
-            // onDraw never runs again, which left the rain frozen in the glass.
+            // onDraw never runs again.
             GlassCard.invalidateAll();
+            return true;
         }
+        return false;
     }
     /** Style picker: one chip per look. */
     private View buildStyleRow() {
@@ -3560,7 +3609,7 @@ public class MainActivity extends Activity {
      * returns the drawable interface rather than a gradient.
      */
     private android.graphics.drawable.Drawable buttonBackground() {
-        return buttonBackground(true);
+        return buttonBackground(false);
     }
 
     /**
@@ -3582,9 +3631,20 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable glassField() {
+        return wellBackground(Theme.cornerField());
+    }
+
+    /** Recessed well: inputs and the password display sit below the surface. */
+    private GradientDrawable wellBackground(int radiusDp) {
         GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setColor(Theme.FIELD);
-        drawable.setCornerRadius(dp(Theme.cornerField()));
+        drawable.setCornerRadius(dp(radiusDp));
+        if (style == Theme.STYLE_GLASS) {
+            drawable.setStroke(Math.max(1, dp(1)), Theme.WELL_STROKE);
+        } else {
+            drawable.setStroke(dp(Theme.strokeWidth()), Theme.SURFACE_STROKE);
+        }
         return drawable;
     }
 
