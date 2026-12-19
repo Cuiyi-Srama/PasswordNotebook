@@ -105,7 +105,72 @@ public final class Theme {
      * is a deep blue grey and the accent is a muted steel blue.
      */
     public static void useStyle(int style) {
+        useStyle(style, NIGHT);
+    }
+
+    /**
+     * Applies both the interface style and the light/dark choice.
+     *
+     * <p>Only the glass style follows the system: its backdrop is a field of
+     * colour, and a pale field under dark text is just as much a "glass"
+     * look as a dark one. The cyber and minimal styles keep their fixed
+     * palettes, which are the point of those styles.
+     */
+    public static void useStyle(int style, boolean night) {
         STYLE = style;
+        NIGHT = night;
+        if (style == STYLE_GLASS) {
+            if (night) {
+                BG_DEEP = 0xFF070A12;
+                SCANLINE = 0;
+                SCRIM = 0x00000000;
+                SCRIM_STRONG = 0x00000000;
+                SURFACE = 0x33FFFFFF;
+                SURFACE_STRONG = 0xCC101826;
+                FIELD = 0x22FFFFFF;
+                SURFACE_STROKE = 0x33FFFFFF;
+                TEXT_PRIMARY = 0xFFEAF2FF;
+                TEXT_SECONDARY = 0xFF9FB4CC;
+                TEXT_ACCENT = 0xFF7FD4FF;
+                TEXT_DANGER = 0xFFFF9AA2;
+                TEXT_MUTED = 0xFF6C8095;
+                BUTTON_BG = 0xFF1A2433;
+                BUTTON_BG_DANGER = 0xFF3A1A22;
+                BUTTON_PRIMARY = 0xFF1E4E7A;
+                TAG_FILL = 0x2E7FD4FF;
+                TAG_FILL_ACTIVE = 0x667FD4FF;
+                TAG_STROKE = 0x557FD4FF;
+                GLASS_TINT_COLOR = 0xFFBBD4F0;
+                GLASS_EXPOSURE = 0.60f;
+                GLASS_TINT_STRENGTH = 0.62f;
+            } else {
+                BG_DEEP = 0xFFE9EEF6;
+                SCANLINE = 0;
+                SCRIM = 0x00000000;
+                SCRIM_STRONG = 0x00000000;
+                SURFACE = 0x33FFFFFF;
+                SURFACE_STRONG = 0xF2FFFFFF;
+                FIELD = 0x14000000;
+                SURFACE_STROKE = 0x22000000;
+                TEXT_PRIMARY = 0xFF1A2230;
+                TEXT_SECONDARY = 0xFF5B6B80;
+                TEXT_ACCENT = 0xFF1E6FD9;
+                TEXT_DANGER = 0xFFC0392B;
+                TEXT_MUTED = 0xFF8A98AA;
+                BUTTON_BG = 0xFFDCE5F0;
+                BUTTON_BG_DANGER = 0xFFF2D7D7;
+                BUTTON_PRIMARY = 0xFF2A7BD4;
+                TAG_FILL = 0x1F1E6FD9;
+                TAG_FILL_ACTIVE = 0x4D1E6FD9;
+                TAG_STROKE = 0x331E6FD9;
+                GLASS_TINT_COLOR = 0xFFFFFFFF;
+                GLASS_EXPOSURE = 1.0f;
+                GLASS_TINT_STRENGTH = 0.30f;
+            }
+            return;
+        }
+        GLASS_EXPOSURE = 0.60f;
+        GLASS_TINT_STRENGTH = 0.62f;
         if (style == STYLE_MINIMAL) {
             BG_DEEP = 0xFF0B0D11;
             SCANLINE = 0x0CFFFFFF;
@@ -173,7 +238,8 @@ public final class Theme {
      * defined further down the file silently yields zero.
      */
     public static int STYLE = STYLE_DEFAULT;
-
+    /** True when the system is in dark mode; only the glass style reads it. */
+    public static boolean NIGHT = true;
     /** Nearly opaque: the minimal style wants legibility, not depth. */
     public static final int SURFACE_MINIMAL = 0xF20C1218;
 
@@ -208,6 +274,16 @@ public final class Theme {
     public static final int SURFACE_ON_GLASS = 0x33FFFFFF;
     public static final float GLASS_TINT = 0.04f;
     public static int GLASS_TINT_COLOR = 0xFF7FFFD8;
+    /**
+     * Brightness and tint the glass applies to what it samples.
+     *
+     * They live here rather than as constants in the shader because light and
+     * dark glass need different answers: dark glass sits below the backdrop to
+     * read as glass over a night scene, while light glass has to keep the pale
+     * backdrop pale or every card would become a grey slab.
+     */
+    public static float GLASS_EXPOSURE = 0.60f;
+    public static float GLASS_TINT_STRENGTH = 0.62f;
 
     // ---- liquid press (glass style buttons) ----
     /**

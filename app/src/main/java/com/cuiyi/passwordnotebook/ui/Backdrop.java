@@ -151,13 +151,17 @@ public final class Backdrop {
      * @return false when the views have no size yet, which is normal on the
      *         first pass and simply means there is nothing to capture.
      */
-    public static boolean capture(CyberRainView rain, AuroraBackdrop aurora, View scrim, int baseColor, float blurRadius) {
-        // The rain view is the one layer with real geometry, so it is measured.
-        if (rain == null) {
+    public static boolean capture(View sizeSource, CyberRainView rain,
+                                  AuroraBackdrop aurora, View scrim,
+                                  int baseColor, float blurRadius) {
+        // The size source is whatever covers the window (the root layout), not
+        // the rain: the glass style has no rain any more, and its view would
+        // measure zero while hidden.
+        if (sizeSource == null) {
             return false;
         }
-        int fullWidth = rain.getWidth();
-        int fullHeight = rain.getHeight();
+        int fullWidth = sizeSource.getWidth();
+        int fullHeight = sizeSource.getHeight();
         if (fullWidth <= 0 || fullHeight <= 0) {
             return false;
         }
@@ -176,7 +180,7 @@ public final class Backdrop {
         Canvas canvas = new Canvas(raw);
         canvas.scale(CAPTURE_SCALE, CAPTURE_SCALE);
         int[] location = new int[2];
-        rain.getLocationInWindow(location);
+        sizeSource.getLocationInWindow(location);
         originX = location[0];
         originY = location[1];
         captureScale = CAPTURE_SCALE;
@@ -190,9 +194,11 @@ public final class Backdrop {
         // Painted by the view itself rather than through View.draw. That route
         // replays a display list, and for this view, which sits in an alpha
         // layer, the replay onto a software canvas produced nothing at all.
-        // The rain goes on top of the aurora because it is the fine detail the
-        // panes refract.
-        rain.render(canvas, fullWidth, fullHeight);
+        // The rain is skipped entirely while hidden: the glass style dropped
+        // it in favour of the aurora field alone.
+        if (rain != null && rain.getVisibility() == View.VISIBLE) {
+            rain.render(canvas, fullWidth, fullHeight);
+        }
         if (scrim != null && scrim.getVisibility() == View.VISIBLE) {
             scrim.draw(canvas);
         }

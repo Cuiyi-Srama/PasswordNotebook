@@ -137,6 +137,8 @@ public class MainActivity extends Activity {
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private SharedPreferences prefs;
+    /** Root container, used as the measured panel for the glass backdrop. */
+    private FrameLayout rootLayout;
     private CyberRainView rain;
     /** Colour field the glass style refracts. Painted into the backdrop only. */
     private AuroraBackdrop aurora;
@@ -280,7 +282,8 @@ public class MainActivity extends Activity {
         style = prefs.getInt(KEY_STYLE, Theme.STYLE_DEFAULT);
         // Before any view is built: the palette has to be in place, because
         // each view copies the colours it is given at construction time.
-        Theme.useStyle(style);
+        // The glass style follows the system's dark mode setting.
+        Theme.useStyle(style, systemNight());
         glassBlurIndex = prefs.getInt(KEY_GLASS_BLUR, Theme.GLASS_BLUR_DEFAULT);
         sortByTime = !SORT_NAME.equals(prefs.getString(KEY_SORT, SORT_TIME));
         // The length was written to preferences on every drag but never read
@@ -327,10 +330,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Whether the system is currently in dark mode. */
+    private boolean systemNight() {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        return (config.uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
-        if (rain != null) {
+        if (rain != null && style == Theme.STYLE_CYBER) {
             rain.resume();
         }
         // Reapplies the selected style: the rain may have been hidden while the
@@ -477,6 +487,7 @@ public class MainActivity extends Activity {
 
     private void buildShell() {
         FrameLayout root = new FrameLayout(this);
+        rootLayout = root;
         root.setBackgroundColor(Theme.BG_DEEP);
 
         rain = new CyberRainView(this);
@@ -3295,8 +3306,16 @@ public class MainActivity extends Activity {
         return toggle;
     }
 
-    /** How often the glass backdrop is recaptured, in milliseconds. */
-    private static final long CAPTURE_INTERVAL_MS = 130L;
+    /**
+     * How often the backdrop still is rebuilt.
+     *
+     * <p>The glass style has no rain any more: the aurora field drifts over a
+     * dozen seconds, so four refreshes a second is already more than the eye
+     * can tell apart, and every refresh forces every pane on screen to repaint.
+     * The old 130 ms came from the rain, where the glyphs moved fast enough to
+     * make the cadence visible.
+     */
+    private static final long CAPTURE_INTERVAL_MS = 250L;
 
     /**
      * A card container in the current style.
@@ -3346,19 +3365,24 @@ public class MainActivity extends Activity {
         // Exactly one backdrop per style, never two: the capture would
         // otherwise stack them and the glass would show the wrong colours.
         if (rain != null) {
-            // The rain stays up in the glass style too. It is the one thing on
-        // screen with fine, bright detail, and fine bright detail is what makes
-        // refraction visible at all: a lens over a smooth colour field shows
-        // almost nothing. It sits behind the panes, dimmed so it reads as
-        // texture rather than competing with the aurora.
-        boolean showRain = style == Theme.STYLE_CYBER || style == Theme.STYLE_GLASS;
-        rain.setVisibility(showRain ? View.VISIBLE : View.GONE);
-        // Kept dimmer than the cyber style so it reads as something behind the
-        // glass rather than as the subject, but 0.55 was low enough that it
-        // could not be made out at all through the blur and the tint.
-        rain.setAlpha(style == Theme.STYLE_GLASS ? 0.85f : 1f);
+            // The rain belongs to the cyber style only now. It was dropped from
+            // the glass style: glyphs redrawn every frame were the single most
+            // expensive layer on the glass screen, and the aurora field alone
+            // already gives the panes something to transmit.
+            boolean showRain = style == Theme.STYLE_CYBER;
+            rain.setVisibility(showRain ? View.VISIBLE : View.GONE);
+            rain.setAlpha(1f);
+            if (showRain) {
+                rain.resume();
+            } else {
+                rain.pause();
+            }
         }
-
+        if (scrimLayer != null) {
+            // The scrim only exists to pull down the contrast of the rain; the
+            // aurora is already low contrast and does not want dimming.
+            scrimLayer.setVisibility(style == Theme.STYLE_GLASS ? View.GONE : View.VISIBLE);
+        }
         updateStyleProbe();
         GlassPainter.resetShader();
         if (style == Theme.STYLE_GLASS) {
@@ -3374,7 +3398,7 @@ public class MainActivity extends Activity {
     }
 
     private void startBackdropCapture() {
-        if (capturingBackdrop || rain == null) {
+        if (capturingBackdrop || rootLayout == null) {
             return;
         }
         capturingBackdrop = true;
@@ -3436,14 +3460,18 @@ public class MainActivity extends Activity {
     }
 
     private void refreshBackdrop() {
-        // The rain is the only backdrop that is also a view, so it is the one
-        // to measure. The aurora is painted straight into the bitmap and needs
-        // no layout of its own.
-        if (rain == null || rain.getWidth() <= 0 || rain.getHeight() <= 0) {
+        // The glass style no longer draws the rain, so the root layout is the
+        // panel that has real geometry to measure.
+        View sizeSource = rootLayout != null ? rootLayout : rain;
+        if (sizeSource == null || sizeSource.getWidth() <= 0 || sizeSource.getHeight() <= 0) {
             return;
         }
         AuroraBackdrop field = style == Theme.STYLE_GLASS ? aurora : null;
-        if (Backdrop.capture(rain, field, scrimLayer, Theme.BG_DEEP, dp(Theme.GLASS_BLUR_DP))) {
+        // No blur: the backdrop is just the aurora field now, and blurring a
+        // smooth gradient produces the same gradient. Skipping the blur also
+        // skips its GPU-to-CPU readback on every refresh — the thing that made
+        // the records list drop frames.
+        if (Backdrop.capture(sizeSource, rain, field, scrimLayer, Theme.BG_DEEP, 0f)) {
             // The panes have to be invalidated one by one. Invalidating their
             // parent is not enough: an unchanged display list is reused and
             // onDraw never runs again, which left the rain frozen in the glass.
@@ -3510,7 +3538,7 @@ public class MainActivity extends Activity {
                 }
                 style = index;
                 prefs.edit().putInt(KEY_STYLE, index).apply();
-                Theme.useStyle(style);
+                Theme.useStyle(style, systemNight());
                 applyStyle();
                 showTab(activeTab);
             }

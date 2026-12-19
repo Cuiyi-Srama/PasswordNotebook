@@ -3,6 +3,8 @@ package com.cuiyi.passwordnotebook.ui;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -207,6 +209,29 @@ public final class GlassPainter {
     private static RuntimeShader sharedShader;
     private static boolean shaderUnusable;
 
+    /** Reused between panes so a redraw allocates no geometry. */
+    private static final RectF SCRATCH_RECT = new RectF();
+    private static final Path SCRATCH_PATH = new Path();
+    private static final int[] SCRATCH_LOCATION = new int[2];
+
+    /** Cached colour matrix for the frosted path; rebuilt when the theme changes. */
+    private static ColorMatrixColorFilter frostFilter;
+    private static int frostTintColor;
+    private static float frostExposure = -1f;
+    private static float frostStrength = -1f;
+
+    /**
+     * Cached bitmap sample and matrix for the frosted path.
+     *
+     * <p>The backdrop identity decides the shader; the pane position only
+     * changes the matrix. Both used to be allocated per pane per frame, which
+     * on a records page of a dozen cards at several refreshes a second is a
+     * few hundred throwaway objects a second — enough to show up as jank.
+     */
+    private static BitmapShader sampleShader;
+    private static Bitmap sampleBound;
+    private static final Matrix SAMPLE_MATRIX = new Matrix();
+
     private GlassPainter() {
     }
 
@@ -215,6 +240,9 @@ public final class GlassPainter {
         sharedShader = null;
         boundBackdrop = null;
         shaderUnusable = false;
+        frostFilter = null;
+        sampleShader = null;
+        sampleBound = null;
     }
 
     /**
@@ -304,10 +332,9 @@ public final class GlassPainter {
         float offsetX = 0f;
         float offsetY = 0f;
         if (host != null) {
-            int[] location = new int[2];
-            host.getLocationInWindow(location);
-            offsetX = (location[0] - Backdrop.originX()) * scale;
-            offsetY = (location[1] - Backdrop.originY()) * scale;
+            host.getLocationInWindow(SCRATCH_LOCATION);
+            offsetX = (SCRATCH_LOCATION[0] - Backdrop.originX()) * scale;
+            offsetY = (SCRATCH_LOCATION[1] - Backdrop.originY()) * scale;
         }
 
         if (sharedPaint == null) {
@@ -315,17 +342,24 @@ public final class GlassPainter {
         }
         Paint paint = sharedPaint;
         paint.setShader(null);
+        paint.setColorFilter(null);
         paint.setAlpha(255);
+        RectF oval = SCRATCH_RECT;
+        oval.set(bounds);
 
-        RectF oval = new RectF(bounds);
-
+        // Frosted panes — which is what almost everything is, almost all of the
+        // time — do not run the lens shader at all. A plain bitmap sample plus a
+        // colour matrix produces the same tint for a fraction of the cost, and
+        // the records page is full of these panes: one per record card, all
+        // repainting whenever the backdrop is recaptured.
+        boolean liquidPath = liquid > 0.001f;
         RuntimeShader shader = ownShader;
-        if (shader == null
+        if (liquidPath && shader == null
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && !shaderUnusable) {
             shader = obtainShader(backdrop);
         }
-        if (shader != null) {
+        if (liquidPath && shader != null) {
             float minSide = Math.min(oval.width(), oval.height());
             shader.setFloatUniform("uOffset", offsetX, offsetY);
             shader.setFloatUniform("uSize", oval.width(), oval.height());
@@ -333,53 +367,80 @@ public final class GlassPainter {
             // downscaled ones. This converts between them.
             shader.setFloatUniform("uScale", scale);
             // How far in from the edge the glass starts bending, and how much
-            // it magnifies there. Ported from the reference implementation,
-            // where the same two numbers are expressed as a fraction of the
-            // shape, and then tuned in a browser mock-up of this same shader.
+            // it magnifies there.
             shader.setFloatUniform("uDepth", minSide * 0.90f);
             shader.setFloatUniform("uStrength", 0.90f);
-            // Colour split only exists in the liquid state; the frosted path
-            // never reaches the three-sample branch.
-            shader.setFloatUniform("uAberration",
-                    liquid > 0f ? Theme.LIQUID_ABERRATION : 0.036f);
-            // Below one, so the pane sits darker than what is behind it.
-            // The first attempt lifted the glass instead, which looks right
-            // on a bright desktop and washes out a dark interface.
-            shader.setFloatUniform("uExposure", 0.60f);
+            shader.setFloatUniform("uAberration", Theme.LIQUID_ABERRATION);
+            // Below one the pane sits darker than what is behind it; the light
+            // palette keeps this near one so the pale field survives.
+            shader.setFloatUniform("uExposure", Theme.GLASS_EXPOSURE);
             // Heavy, but not opaque: the tint multiplies what is behind it,
             // so the refraction still reads through the colour.
-            shader.setFloatUniform("uTint", 0.62f);
+            shader.setFloatUniform("uTint", Theme.GLASS_TINT_STRENGTH);
             shader.setFloatUniform("uTintColor",
                     ((tintColor >> 16) & 0xFF) / 255f,
                     ((tintColor >> 8) & 0xFF) / 255f,
                     (tintColor & 0xFF) / 255f);
-            // Liquid uniforms. Frosted panes pass zero / -1 and the shader
-            // takes its one-sample path.
             shader.setFloatUniform("uLiquid", liquid);
             shader.setFloatUniform("uWobble", wobble);
             shader.setFloatUniform("uPhase", phase);
             shader.setFloatUniform("uPress", pressX, pressY);
             paint.setShader(shader);
+        } else {
+            // Frosted, or a device without AGSL: sample the backdrop directly
+            // and fold the exposure and tint into a colour matrix. Both the
+            // shader and the matrix are reused across panes; only the
+            // translation below is per-pane.
+            if (sampleShader == null || sampleBound != backdrop) {
+                sampleShader = new BitmapShader(
+                        backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                sampleBound = backdrop;
+            }
+            SAMPLE_MATRIX.setScale(1f / scale, 1f / scale);
+            SAMPLE_MATRIX.postTranslate(-offsetX / scale, -offsetY / scale);
+            sampleShader.setLocalMatrix(SAMPLE_MATRIX);
+            paint.setShader(sampleShader);
+            paint.setColorFilter(frostFilter(tintColor));
         }
-
-        if (paint.getShader() == null) {
-            BitmapShader sample = new BitmapShader(
-                    backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
-            Matrix matrix = new Matrix();
-            matrix.setScale(1f / scale, 1f / scale);
-            matrix.postTranslate(-offsetX / scale, -offsetY / scale);
-            sample.setLocalMatrix(matrix);
-            paint.setShader(sample);
-            paint.setAlpha(235);
-        }
-
         canvas.save();
-        Path outline = new Path();
+        Path outline = SCRATCH_PATH;
+        outline.reset();
         outline.addRoundRect(oval, radiusPx, radiusPx, Path.Direction.CW);
         canvas.clipPath(outline);
         canvas.drawRect(oval, paint);
         canvas.restore();
         return true;
+    }
+
+    /**
+     * Colour matrix that applies the glass brightness and tint to a sample.
+     *
+     * Matches what the shader computes for the same two numbers:
+     * out = c * exposure * (1 - tint + tint * tintColor), which is a per
+     * channel multiply and therefore a diagonal matrix. Cached because the
+     * values only change when the theme does.
+     */
+    private static ColorMatrixColorFilter frostFilter(int tintColor) {
+        float exposure = Theme.GLASS_EXPOSURE;
+        float tint = Theme.GLASS_TINT_STRENGTH;
+        if (frostFilter != null && frostTintColor == tintColor
+                && frostExposure == exposure && frostStrength == tint) {
+            return frostFilter;
+        }
+        float inv = 1f - tint;
+        float cr = ((tintColor >> 16) & 0xFF) / 255f;
+        float cg = ((tintColor >> 8) & 0xFF) / 255f;
+        float cb = (tintColor & 0xFF) / 255f;
+        ColorMatrix matrix = new ColorMatrix();
+        matrix.setScale(exposure * (inv + tint * cr),
+                exposure * (inv + tint * cg),
+                exposure * (inv + tint * cb),
+                1f);
+        frostFilter = new ColorMatrixColorFilter(matrix);
+        frostTintColor = tintColor;
+        frostExposure = exposure;
+        frostStrength = tint;
+        return frostFilter;
     }
 
     private static RuntimeShader obtainShader(Bitmap backdrop) {
